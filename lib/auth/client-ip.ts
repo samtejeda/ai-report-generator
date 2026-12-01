@@ -50,11 +50,18 @@ export function clientIp(headers: Headers | undefined | null): string | undefine
  * The request as Better Auth should see it: the private header always set from `clientIp` (or absent), so
  * Better Auth's own limiter and the session row agree with our limits and audit rows. Any copy of the
  * private header the caller sent is removed first. The body, if any, moves to the returned request.
+ *
+ * Built from the request's url, method, headers and body bytes, NEVER by passing the incoming request to
+ * `new Request(request, ...)`: under `next dev` the request arrives as Next's own Request class, and the
+ * constructor then fails with "Cannot read private member #state from an object whose class did not
+ * declare it", a 500 on every auth POST (found 2026-12-02 on sign-out). Only public members are read here.
  */
-export function withResolvedClientIp(request: Request): Request {
+export async function withResolvedClientIp(request: Request): Promise<Request> {
   const headers = new Headers(request.headers);
   headers.delete(RESOLVED_CLIENT_IP_HEADER);
   const ip = clientIp(request.headers);
   if (ip) headers.set(RESOLVED_CLIENT_IP_HEADER, ip);
-  return new Request(request, { headers });
+  const method = request.method;
+  const body = method === "GET" || method === "HEAD" ? undefined : await request.arrayBuffer();
+  return new Request(request.url, { method, headers, body });
 }
