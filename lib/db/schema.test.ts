@@ -339,3 +339,30 @@ describe("invitations (migration 0015)", () => {
     expect(sql).toMatch(/CREATE TRIGGER invitations_forbid_org_change/);
   });
 });
+
+describe("read_limit_counters key list (migrations 0014 and 0020)", () => {
+  const cfg = byName("read_limit_counters");
+  const sql0020 = readFileSync("drizzle/0020_read_limit_notes_save.sql", "utf8");
+
+  it("READ_LIMIT_KEYS is exactly report_state and notes_save, and no other key is added by accident", () => {
+    expect([...schema.READ_LIMIT_KEYS]).toEqual(["report_state", "notes_save"]);
+  });
+
+  it("the Drizzle CHECK, the key column's enum and migration 0020 name the same keys", () => {
+    const list = schema.READ_LIMIT_KEYS.map((k) => `'${k}'`).join(", ");
+    expect(cfg.checks.map((c) => c.name)).toContain("read_limit_counters_key_valid");
+    expect(sql0020).toContain(`CHECK ("read_limit_counters"."key" in (${list}))`);
+    const keyCol = cfg.columns.find((c) => c.name === "key")!;
+    expect(keyCol.enumValues).toEqual([...schema.READ_LIMIT_KEYS]);
+  });
+
+  it("migration 0020 swaps only the key CHECK: drops the real constraint name, adds it back as a superset, no grant, policy or trigger", () => {
+    expect(sql0020).toContain('DROP CONSTRAINT "read_limit_counters_key_valid"');
+    expect(sql0020).toContain('VALIDATE CONSTRAINT "read_limit_counters_key_valid"');
+    expect(readFileSync("drizzle/0014_read_limit_counters.sql", "utf8")).toContain("\"read_limit_counters_key_valid\" CHECK (\"read_limit_counters\".\"key\" in ('report_state'))");
+    const statements = sql0020.split("--> statement-breakpoint").map((s) => s.replace(/^\s*--.*$/gm, "").trim()).filter(Boolean);
+    expect(statements).toHaveLength(3);
+    expect(statements.every((s) => s.startsWith('ALTER TABLE "read_limit_counters"'))).toBe(true);
+    expect(sql0020).not.toMatch(/GRANT|REVOKE|POLICY|TRIGGER|DROP TABLE|DELETE|UPDATE /);
+  });
+});

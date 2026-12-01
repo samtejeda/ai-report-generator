@@ -6,13 +6,13 @@
 // lib/db/schema/index.ts, COUNTER_TABLES and countRead() in lib/db/tenant.ts (and its tests in
 // lib/db/tenant.test.ts), the table's entries in lib/db/schema.test.ts and the "per-person read
 // counter" block and fixture row in lib/db/integration.test.ts, and the CLAUDE.md data-model bullet.
-// The `report_state` key is the only one in READ_LIMIT_KEYS today.
+// READ_LIMIT_KEYS today: `report_state` (0014) and `notes_save` (0020); a new key needs a migration that replaces the CHECK.
 import { sql } from "drizzle-orm";
 import { check, foreignKey, integer, pgTable, text, timestamp, unique, uuid } from "drizzle-orm/pg-core";
 import { createdAt, organizationId, pk, updatedAt } from "./_shared";
 import { users } from "./users";
 
-export const READ_LIMIT_KEYS = ["report_state"] as const;
+export const READ_LIMIT_KEYS = ["report_state", "notes_save"] as const;
 export type ReadLimitKey = (typeof READ_LIMIT_KEYS)[number];
 
 // A coarse per-person limit on a frequently repeated READ (the "someone changed this section"
@@ -42,7 +42,7 @@ export const readLimitCounters = pgTable(
       columns: [t.organizationId, t.userId],
       foreignColumns: [users.organizationId, users.id],
     }).onDelete("restrict"),
-    check("read_limit_counters_key_valid", sql`${t.key} in ('report_state')`),
+    check("read_limit_counters_key_valid", sql`${t.key} in ('report_state', 'notes_save')`),
     check("read_limit_counters_count_nonneg", sql`${t.count} >= 0`),
   ],
 );
