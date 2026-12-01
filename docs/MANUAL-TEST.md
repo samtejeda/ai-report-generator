@@ -35,6 +35,16 @@ Roles are still covered in CI at the route level (`authz.integration.test.ts`, 3
 4. Have your authenticator app and the owner's backup codes ready. You need a second browser profile or a private window for the multi-session steps.
 5. Ollama is running with `qwen3:1.7b` on this machine already (checked 2026-10-28). The laptop has 8 GB: close other heavy apps before Part C.
 
+## 0b. Auth smoke (click this after ANY change to sign-in, sign-out, MFA, sessions, the auth route or the proxy)
+
+Added 2026-12-02 after #139 made every auth POST answer 500 under `next dev` while all tests passed. Two minutes, owner profile:
+1. In a private window, sign in with the owner's email and password, then the authenticator code. Expect: the Clients page, no error.
+2. On the Account page click **Sign out**. Expect: "Signing out..." then the sign-in page, never "Could not sign out".
+3. Sign in again the same way. Expect: it works.
+4. Sign in with a wrong password. Expect: "Email or password is incorrect", nothing else.
+5. Look at the `npm run dev` terminal while doing 1 to 4: no red `⨯` error blocks, no 500 lines for `/api/auth/*`.
+Record the result in the Results table at the bottom (date, commit, pass or fail).
+
 ## A. Owner
 
 **A1. Public pages and sign-in**

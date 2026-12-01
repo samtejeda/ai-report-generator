@@ -14,5 +14,6 @@ For each item, tell me pass or fail with a specific example.
 4. Auto-deploy on merge to `main`.
 5. No secrets in code or git history (scan performed, command and result recorded).
 6. Fast revert, tested.
+7. A smoke test runs the BUILT app in CI (`next build`, `next start` against the CI database) and sends real requests: a sign-in with a wrong password answers a clean 401 (never a 500), a sign-out with no session answers cleanly, `/api/live` and `/api/health` answer 200. Added 2026-12-02 after #139 shipped a 500 on every auth POST that no test could see. Not built yet: fails until it exists.
 
-Give me an overall score out of 6 and list the top 3 things to fix first.
+Give me an overall score out of 7 and list the top 3 things to fix first.
