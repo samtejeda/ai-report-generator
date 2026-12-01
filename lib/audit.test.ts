@@ -217,3 +217,20 @@ describe("regenerate vocabulary (report.regenerated, from_status)", () => {
     }
   });
 });
+
+describe("session notes vocabulary (report.notes_created, report.notes_deleted, length)", () => {
+  const id = "11111111-1111-4111-8111-111111111111";
+
+  it("both actions are on the list and carry the report id, the role and a length only", () => {
+    for (const action of ["report.notes_created", "report.notes_deleted"] as const) {
+      expect((AUDIT_ACTIONS as readonly string[]).includes(action)).toBe(true);
+      expect(buildAuditRow({ action, resourceType: "report_notes", resourceId: id, metadata: { role: "owner", length: 1234 } }).metadata).toEqual({ role: "owner", length: 1234 });
+    }
+  });
+
+  it("length is a whole number and never text", () => {
+    for (const bad of ["12", "free text about a child", -1, 1.5, 1e10, true, null as unknown as number]) {
+      expect(() => buildAuditRow({ action: "report.notes_created", resourceType: "report_notes", resourceId: id, metadata: { length: bad as number } }), String(bad)).toThrow(/length/);
+    }
+  });
+});

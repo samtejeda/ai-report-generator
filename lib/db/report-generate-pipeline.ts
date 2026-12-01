@@ -55,9 +55,11 @@ export type PrecheckResult =
   | { ok: false; reason: "not_found" | "not_configured" | "not_generatable" }
   /** The current text is a person's own edit and `replaceEdited` was not sent: nothing was used, written or counted. */
   | { ok: false; reason: "edited_text" }
+  /** There are no notes to generate from (none in the request, none stored). Asked after the state checks, before any quota, row or model call. */
+  | { ok: false; reason: "notes_missing" }
   | { ok: false; reason: "rate_limited" | "busy"; retryAfterSeconds: number };
 
-export async function precheckGeneration(session: SessionContext, input: GenerateTarget, db?: Db): Promise<PrecheckResult> {
+export async function precheckGeneration(session: SessionContext, input: GenerateTarget & { notesAvailable: boolean }, db?: Db): Promise<PrecheckResult> {
   assertWriter(session);
   const visible = reportVisibilityFilter(session);
   if (visible === null) return { ok: false, reason: "not_found" };
@@ -82,6 +84,8 @@ export async function precheckGeneration(session: SessionContext, input: Generat
     if (status !== "draft" && status !== "error" && status !== "generated") return { ok: false, reason: "not_generatable" };
     const plan = await planSection(t, section, status, input.baseVersion);
     if (!plan) return { ok: false, reason: "not_generatable" };
+    // After the state checks (a finalized report is a conflict, not "missing notes"), before the edit question, the limits and any row.
+    if (!input.notesAvailable) return { ok: false, reason: "notes_missing" };
     // A person's own text is replaced only on request. Asked before any model call or quota.
     if (plan.kind === "regenerate" && plan.editedByPerson && !input.replaceEdited) return { ok: false, reason: "edited_text" };
 
