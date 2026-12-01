@@ -409,6 +409,20 @@ describe("the output is safe for a public log", () => {
     expect(text).not.toContain(SECRET);
     expect(text).not.toContain("neon.tech");
   });
+  it("caps a flood: 60 identical server errors print 15 problem lines, a count and 5 excerpts", async () => {
+    const lines: string[] = [];
+    const flood = Array.from({ length: 20 }, () => `${ERROR_MARKER} TypeError: boom\n    at f (a.js:1:1)\n    at g (a.js:2:2)`).join("\n");
+    const r = await runSmoke({
+      base: ORIGIN, rng: seededRng(9), log: (l) => lines.push(l), fetchImpl: fakeApp().fetchImpl, showExcerpts: true,
+      finish: async () => ({ logText: flood, serverExit: null }),
+    });
+    expect(r.exitCode).toBe(1);
+    expect(r.problems.length).toBe(60); // the verdict still holds every finding
+    expect(lines.filter((l) => l.startsWith("PROBLEM ")).length).toBe(16);
+    expect(lines).toContain("PROBLEM (and 45 more not shown)");
+    expect(lines.filter((l) => l.startsWith("  server log line")).length).toBe(5);
+    expect(lines.some((l) => l.includes("60 server log findings"))).toBe(true);
+  });
   it("prints no excerpt at all unless asked (CI sets CI, and the log is public)", async () => {
     const lines: string[] = [];
     await runSmoke({

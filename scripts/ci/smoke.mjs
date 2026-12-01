@@ -45,6 +45,9 @@ import {
 const REQUEST_TIMEOUT_MS = 60_000;
 const START_READY_TIMEOUT_MS = 90_000;
 const DEV_READY_TIMEOUT_MS = 240_000;
+/** A broken server logs the same error per request: print the first few and a count, not hundreds of lines. */
+const MAX_PROBLEM_LINES = 15;
+const MAX_EXCERPTS = 5;
 const APP_ROLE = "app_runtime_smoke";
 const AUTH_ROLE = "auth_runtime_smoke";
 
@@ -114,8 +117,9 @@ export async function runSmoke(io) {
   const { logText, serverExit } = io.finish ? await io.finish() : { logText: "", serverExit: null };
   const findings = scanServerLog(logText);
   const verdict = evaluateRun({ expectedCount: manifest.length, results, logFindings: findings, serverExit });
-  for (const problem of verdict.problems) say(`PROBLEM ${problem}`);
-  if (io.showExcerpts) for (const f of findings) say(`  server log line ${f.line} (${f.category}): ${mask(f.text).trim().slice(0, 200)}`);
+  for (const problem of verdict.problems.slice(0, MAX_PROBLEM_LINES)) say(`PROBLEM ${problem}`);
+  if (verdict.problems.length > MAX_PROBLEM_LINES) say(`PROBLEM (and ${verdict.problems.length - MAX_PROBLEM_LINES} more not shown)`);
+  if (io.showExcerpts) for (const f of findings.slice(0, MAX_EXCERPTS)) say(`  server log line ${f.line} (${f.category}): ${mask(f.text).trim().slice(0, 200)}`);
   say(`${label}: ${verdict.exitCode === 0 ? "PASSED" : "FAILED"} (${results.filter((r) => r.ok).length} of ${manifest.length} checks ok, ${findings.length} server log findings)`);
   return { exitCode: verdict.exitCode, problems: verdict.problems, results };
 }
