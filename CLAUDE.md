@@ -24,7 +24,7 @@ This is a real product with real business intent — not a portfolio piece. The 
 **Cloud layer (standard SaaS):**
 - Next.js 16 frontend + backend (API routes, business logic, orchestration)
 - Postgres on Neon (data, auth, methodology prompts, reports, audit logs, pgvector for RAG)
-- Hosted on Vercel
+- Hosted on AWS (decided by Sam 2026-11-27: Vercel is off the table; staging first, as a container on ECS, synthetic data only; see PROGRESS.md decision 22)
 
 **Local layer (one service, on the tenant's hardware):**
 - Ollama running the SLM stack (filter / worker / heavy models)
@@ -58,7 +58,7 @@ The per-organization `inference_endpoint` + `model_config` pattern is what makes
 - **Tunnel:** Tailscale (free tier for personal use; stable URLs via Funnel for the backend-to-Ollama path)
 - **AI SDK:** Vercel AI SDK for streaming (works with Ollama's OpenAI-compatible endpoint)
 - **Email:** Resend (transactional only)
-- **Hosting:** Vercel for app, Neon for DB. BAA-tier upgrade required before handling real client data.
+- **Hosting:** AWS for the app (container; staging plan in PROGRESS.md), Neon for the DB (Neon versus RDS is still open and is decided before Phase C). A BAA with every vendor that touches client data is required before real client data (the AWS BAA is accepted in AWS Artifact; Neon needs the Scale plan).
 
 ## Development phases (laptop + inference evolution)
 
@@ -76,7 +76,7 @@ The per-organization `inference_endpoint` + `model_config` pattern is what makes
 
 **Phase C — Production for one tenant:**
 - Full three-pass ladder + RAG + iterated methodology prompt
-- BAA-tier Neon and Vercel in place
+- BAAs in place for AWS and Neon (or RDS) and any other vendor touching PHI
 - Real (not synthetic) client data flows through the system
 
 ## LLM/SLM: model selection
@@ -194,7 +194,7 @@ Every prompt change is a new `methodology_prompts` row with notes on what change
 
 **Hard rules:**
 - Phase A/B development uses synthetic data only. No real client data flows through the system until Phase C with BAAs in place.
-- Before Phase C: BAA signed with Neon (Business tier), Vercel (Enterprise tier), and any other vendor touching PHI. Local SLM dissolves the Ollama/cloud-model subprocessor chain, which is a win.
+- Before Phase C: BAA signed with AWS (accepted in AWS Artifact, HIPAA-eligible services only), Neon (Scale plan, if Neon stays), and any other vendor touching PHI. Local SLM dissolves the Ollama/cloud-model subprocessor chain, which is a win.
 - Per-organization data isolation enforced at the data layer. Every query filters by `organization_id`, and Postgres row-level security is the second layer underneath.
 - Encryption at rest (Neon handles) and in transit (HTTPS everywhere, Tailscale tunnel for backend ↔ SLM is encrypted).
 - Hard deletion on request, propagated to all derived data (report versions, RAG embeddings, audit log retention per policy).
@@ -229,7 +229,7 @@ Application-level, written explicitly by route handlers. Not an ORM hook or DB t
 2. **Weeks 3–4:** Auth (multi-tenant from the start), org/user/client CRUD, basic report shell, versioning. Still Phase A. Still synthetic data.
 3. **Weeks 5–6 (Phase B begins):** Practice owner's inference machine comes online. Swap model config to `qwen3:8b`. Begin methodology prompt iteration with practice owner on psychoeducational evaluation template.
 4. **Weeks 7–8:** Three-pass pipeline + RAG for methodology injection. Section-by-section edit, regenerate-this-section, version history, PDF/DOCX export.
-5. **Weeks 9–10:** Polish, add Tailscale tunnel for cloud→local path, deploy cloud to Vercel/Neon (standard tier, synthetic data only). Practice owner uses it for real work with synthetic cases.
+5. **Weeks 9–10:** Polish, add Tailscale tunnel for cloud→local path, deploy cloud to AWS and Neon (standard tier, synthetic data only). Practice owner uses it for real work with synthetic cases.
 6. **Later (Phase C):** BAA tier upgrades, lawyer review of contracts, then real client data.
 
 ## Roles and authorization
@@ -289,9 +289,9 @@ Node >= 22 (developed on Node 24), npm.
 
 - CI runs on every PR: lint, typecheck, tests, Drizzle migration check, build.
 - A separate `integration` job (a required check on `main` since 2026-10-27, alongside `checks` and `dependency-review`) runs the database suites against a CI-only Neon project (secrets `CI_DATABASE_URL` and `CI_DATABASE_HOST`, never a `dev` or `test` branch URL; see `docs/RUNBOOK.md`). Every run first resets that database (drops the `public` and `drizzle` schemas and the `app_runtime*`/`auth_runtime*` roles, refusing any host but the CI one), then applies the branch's migrations and verifies them. Roles created by migrations or suites must follow that naming. A missing secret fails the job; fork and Dependabot PRs skip it. The required `checks` job holds no secrets.
-- `main` is branch-protected on the checks job; merging to `main` deploys to Vercel.
+- `main` is branch-protected on the checks job; there is no automatic deploy yet; the AWS staging deploy is a manual GitHub Actions run, never an auto-deploy of `main` (see PROGRESS.md).
 - Migrations are forward-only and backward-compatible with the previous deploy. Rollback reverts code, not schema.
-- Standard Vercel/Neon tiers with synthetic data only until Phase C BAA upgrades are done.
+- Standard AWS and Neon tiers with synthetic data only until the Phase C BAAs are in place.
 
 ## Working method and project docs
 
@@ -338,4 +338,4 @@ Node >= 22 (developed on Node 24), npm.
 - Which embedding model for RAG — start with `nomic-embed-text` via Ollama; validate on real retrieval
 - Specific scope confirmation: psychoeducational evaluations as v1 is the default assumption; practice owner may redirect to a different report type
 - Confirm the practice bills insurance electronically (confirms HIPAA covered-entity status)
-- Phase C hosting migration path if standard Vercel/Neon doesn't support BAA at acceptable cost
+- Phase C hosting migration path if the standard AWS and Neon tiers don't support a BAA at acceptable cost
