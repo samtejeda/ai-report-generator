@@ -22,9 +22,10 @@ async function AccountDetails() {
   );
 }
 
+// The app nav above this page already carries the theme toggle, so the card has none.
 export default function AccountPage() {
   return (
-    <AuthCard title="Account">
+    <AuthCard title="Account" themeToggle={false}>
       <Suspense fallback={<p className="text-sm">Loading…</p>}>
         <AccountDetails />
       </Suspense>

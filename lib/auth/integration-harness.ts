@@ -73,7 +73,7 @@ export async function startHarness(options: { appRole: string; authRole: string;
 
   const server = await import("./server");
   // Through the same step the auth route takes, so Better Auth sees the resolved client address (lib/auth/client-ip.ts).
-  const handle = (request: Request) => server.getAuth().handler(withResolvedClientIp(request));
+  const handle = async (request: Request) => server.getAuth().handler(await withResolvedClientIp(request));
   const hashPassword = (await server.getAuth().$context).password.hash;
 
   const runOctets = crypto.getRandomValues(new Uint8Array(2)).join(".");

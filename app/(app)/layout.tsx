@@ -1,4 +1,5 @@
 import { GuardedLink } from "@/components/unsaved/guarded-link";
+import { ThemeToggle } from "@/components/ui/theme-toggle";
 import { UnsavedGuard } from "@/components/unsaved/unsaved-guard";
 import { Suspense, type ReactNode } from "react";
 import { requireSession } from "@/lib/auth/server";
@@ -12,10 +13,13 @@ async function SignedIn({ children }: { children: ReactNode }) {
   const { role } = await requireSession();
   return (
     <>
-      <nav className="flex gap-4 border-b border-zinc-200 p-3 text-sm">
+      <nav className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-border bg-card px-4 py-2">
         {canReachClinicalContent(role) ? <GuardedLink href="/clients">Clients</GuardedLink> : null}
         {role === "owner" ? <GuardedLink href="/admin">Practice</GuardedLink> : null}
         <GuardedLink href="/account">Account</GuardedLink>
+        <div className="ml-auto">
+          <ThemeToggle />
+        </div>
       </nav>
       <UnsavedGuard />
       {children}

@@ -229,6 +229,14 @@ describe("tenantDb.countRead", () => {
     expect(q.sql).not.toContain(ORG);
   });
 
+  it("accepts notes_save (migration 0020) and sends it as a bound parameter, not text", async () => {
+    const calls: unknown[] = [];
+    await tenantDb({ organizationId: ORG }, fakeDb(calls)).transaction((inner) => inner.countRead(USER, "notes_save", 90));
+    const q = new PgDialect().sqlToQuery(calls[1] as never);
+    expect(q.params).toEqual(expect.arrayContaining([ORG, USER, "notes_save", 91]));
+    expect(q.sql).not.toContain("notes_save");
+  });
+
   it("refuses a bad user id, a key off the list and a silly limit before sending anything", async () => {
     const calls: unknown[] = [];
     await tenantDb({ organizationId: ORG }, fakeDb(calls)).transaction(async (inner) => {

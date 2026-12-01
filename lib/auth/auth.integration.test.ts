@@ -140,7 +140,7 @@ describe.skipIf(!ENABLED)("authentication (Neon test branch)", () => {
     if (o.origin !== null) headers.set("origin", o.origin ?? BASE);
     if (o.cookie) headers.set("cookie", o.cookie);
     return auth.handler(
-      withResolvedClientIp(new Request(`${BASE}/api/auth${path}`, {
+      await withResolvedClientIp(new Request(`${BASE}/api/auth${path}`, {
         method: o.method ?? (o.body === undefined ? "GET" : "POST"),
         headers,
         body: o.body === undefined ? undefined : JSON.stringify(o.body),

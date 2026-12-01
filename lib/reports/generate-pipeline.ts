@@ -2,6 +2,7 @@ import { PipelineError, runPipeline, toGenerationFailure, type PipelineResult } 
 import { AUDIT_MISSING_FIELDS, audit } from "@/lib/audit";
 import type { SessionContext } from "@/lib/auth/session";
 import { failGeneration, finishGeneration, type FromStatus } from "@/lib/db/report-generate";
+import { readReportNotes } from "@/lib/db/report-notes";
 import { claimAtProceed, precheckGeneration, recordFailure, type ProceedClaim } from "@/lib/db/report-generate-pipeline";
 import { generatedTextSchema } from "./content";
 import { REAL_BUDGET_MS, REAL_CALL_TIMEOUT_MS } from "./generation-limits";
@@ -13,8 +14,9 @@ import { llmMetadataSchema, type GenerationFailure } from "./generation";
  * generate-section.ts. This is the one file outside lib/ai that calls the pipeline, and it reaches
  * it through lib/ai/inference.ts only (lib/ai/boundary.test.ts keeps that true).
  *
- * The notes are the psychologist's own text, sent with the request, held in memory for this call
- * and never stored, logged, audited or returned. What leaves the app for the model is built inside
+ * The notes are the psychologist's own text: sent with the request or, when the request carries none, read
+ * from the report's stored notes (report_notes; the body wins when both exist). Held in memory for this call
+ * and never logged, audited, put in llm_metadata or returned. What leaves the app for the model is built inside
  * lib/ai from the notes and from the methodology version the REPORT pinned (read from the database
  * through the tenant layer), to the practice's own allow-listed endpoint and nowhere else. No
  * cloud model, no fallback: any failure ends in an error with a fixed code.
@@ -43,7 +45,7 @@ export type PipelineGenerateOutcome =
   | { ok: true; outcome: "generated"; section: { id: string; version: number; editType: "ai_generated" | "ai_regenerated_section"; text: string }; flags: PipelineResult["section"]["flags"] }
   | { ok: true; outcome: "needs_confirmation"; reason: "thin_notes"; reportStatus: FromStatus; missing: PipelineResult["missingFields"]; sensitive: boolean }
   | { ok: true; outcome: "needs_confirmation"; reason: "edited_text"; reportStatus: "generated" }
-  | { ok: false; kind: "not_found" | "conflict" | "not_configured" }
+  | { ok: false; kind: "not_found" | "conflict" | "not_configured" | "notes_missing" }
   | { ok: false; kind: "rate_limited"; retryAfterSeconds: number }
   | { ok: false; kind: "failed"; reason: GenerationFailure };
 
@@ -59,13 +61,28 @@ const sum = (values: (number | null)[]): number | undefined => (values.some((v) 
 export async function generateSectionWithPipeline(
   session: SessionContext,
   ids: { reportId: string; sectionId: string },
-  input: { notes: string; confirm: boolean; baseVersion: number; replaceEdited: boolean },
+  input: { notes?: string; confirm: boolean; baseVersion: number; replaceEdited: boolean },
 ): Promise<PipelineGenerateOutcome> {
   const actor = { organizationId: session.organizationId, actorUserId: session.userId };
 
   const target = { ...ids, baseVersion: input.baseVersion, replaceEdited: input.replaceEdited };
-  const pre = await precheckGeneration(session, target);
+
+  // The notes: the request's, else the report's stored ones (read through the visibility rule, so a report the
+  // caller may not see is the same not-found before anything is counted or written). Never logged or returned.
+  let notes = input.notes;
+  if (notes === undefined) {
+    try {
+      const stored = await readReportNotes(session, ids.reportId);
+      if (!stored.ok) return { ok: false, kind: "not_found" };
+      notes = stored.notes?.content;
+    } catch {
+      return { ok: false, kind: "failed", reason: "internal" }; // ReportNotesStoreError: a code, no text
+    }
+  }
+
+  const pre = await precheckGeneration(session, { ...target, notesAvailable: notes !== undefined });
   if (!pre.ok) {
+    if (pre.reason === "notes_missing") return { ok: false, kind: "notes_missing" };
     if (pre.reason === "edited_text") return { ok: true, outcome: "needs_confirmation", reason: "edited_text", reportStatus: "generated" };
     if (pre.reason === "rate_limited" || pre.reason === "busy") return { ok: false, kind: "rate_limited", retryAfterSeconds: pre.retryAfterSeconds };
     return { ok: false, kind: pre.reason === "not_generatable" ? "conflict" : pre.reason };
@@ -91,7 +108,7 @@ export async function generateSectionWithPipeline(
     try {
       result = await runPipeline(
         { organizationId: session.organizationId },
-        { templates: [pre.template], sectionKey: pre.sectionKey, notes: input.notes },
+        { templates: [pre.template], sectionKey: pre.sectionKey, notes: notes ?? "" },
         {
           mode: "real",
           endpoint: pre.baseUrl,

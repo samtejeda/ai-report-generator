@@ -1,43 +1,88 @@
 "use client";
 
-import { useId } from "react";
-import { fieldClass } from "@/components/auth/auth-card";
+import { useId, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { Note } from "@/components/ui/note";
+import { fieldDescribedBy, textareaClass } from "@/components/ui/field";
+import { GenerateChoiceDialog } from "@/components/reports/generate-choice-dialog";
 import { useGeneration } from "@/components/reports/generation-context";
 import { NOTES_BOX_ID } from "@/lib/reports/generate-flow";
 import { MAX_NOTES_CHARS } from "@/lib/reports/generation-limits";
-import { NOTES_CLEAR_BUTTON, NOTES_HEADING, NOTES_HELP, NOTES_NOT_SAVED } from "@/lib/reports/generate-messages";
+import { NOTES_CLEAR_BUTTON, NOTES_FINALIZED_NOTE, NOTES_HEADING, NOTES_HELP } from "@/lib/reports/generate-messages";
+import { NOTES_CLEAR_BODY, NOTES_CLEAR_FAILED, NOTES_CLEAR_HEADING, NOTES_CLEAR_KEEP_BUTTON, notesStatusText } from "@/lib/reports/notes-messages";
+import { useResetWhenHidden } from "@/lib/ui/reset-when-hidden";
 
-// The one session-notes box for the whole report (real mode). It is deliberately outside any
-// form element, has no field name (nothing can submit it) and no autofill; its value lives in the provider's
-// memory only (see generation-context.tsx). It is read-only, not disabled, while a run is in
-// flight, so the cursor and the text stay where they are.
-export function GenerateNotesBox() {
-  const { notes, setNotes, clearNotes, running } = useGeneration();
-  const helpId = useId();
+// The one session-notes box for the whole report (real mode). The notes are stored on the server
+// and saved by themselves while the person types (components/reports/generation-context.tsx and
+// lib/reports/notes-autosave.ts); this only shows the text and a quiet status. It is deliberately
+// outside any form element, has no field name (nothing can submit it) and no autofill, and the
+// text is never an attribute value. It is read-only, not disabled, while the notes are being read,
+// while a run is in flight and while they are being cleared, so the cursor and the text stay put.
+// On a finalized report it is read-only and empty: the server keeps no notes for it.
+export function GenerateNotesBox({ finalized = false }: { finalized?: boolean }) {
+  const { notes, notesView, setNotes, clearNotes, running } = useGeneration();
+  const [confirming, setConfirming] = useState(false);
+  const headingId = useId();
+  const clearRef = useRef<HTMLButtonElement>(null);
+  const statusId = `${NOTES_BOX_ID}-status`;
+  // The question is a message, not a draft: let go of it when Next hides the page.
+  useResetWhenHidden(() => setConfirming(false));
+
+  const closed = finalized || notesView.status === "closed";
+  const readOnly = closed || running || !notesView.loaded || notesView.clearing;
+  const status = closed ? NOTES_FINALIZED_NOTE : notesStatusText(notesView);
+
+  async function clear() {
+    setConfirming(false);
+    const result = await clearNotes();
+    if (result.ok) document.getElementById(NOTES_BOX_ID)?.focus();
+  }
+
   return (
-    <section className="flex flex-col gap-2 text-sm">
-      <h2 className="text-base font-semibold">
+    <section aria-labelledby={headingId} className="flex flex-col gap-2">
+      <h2 id={headingId} className="text-lg">
         <label htmlFor={NOTES_BOX_ID}>{NOTES_HEADING}</label>
       </h2>
-      <p id={helpId}>{NOTES_HELP}</p>
+      <p id={`${NOTES_BOX_ID}-help`} className="text-sm text-muted-foreground">
+        {NOTES_HELP}
+      </p>
       <textarea
         id={NOTES_BOX_ID}
-        aria-describedby={helpId}
-        value={notes}
+        aria-describedby={`${fieldDescribedBy(NOTES_BOX_ID, { help: true })} ${statusId}`}
+        value={finalized ? "" : notes}
         onChange={(e) => setNotes(e.target.value)}
-        readOnly={running}
+        readOnly={readOnly}
         rows={8}
         maxLength={MAX_NOTES_CHARS}
         autoComplete="off"
-        className={`${fieldClass} h-auto py-2`}
+        className={textareaClass}
       />
-      <p>{NOTES_NOT_SAVED}</p>
-      <div>
-        <Button type="button" variant="outline" onClick={clearNotes} disabled={running || notes.length === 0}>
-          {NOTES_CLEAR_BUTTON}
-        </Button>
-      </div>
+      <p id={statusId} role="status" aria-live="polite" className="min-h-6 text-sm text-muted-foreground">
+        {status}
+      </p>
+      {notesView.clearFailed ? (
+        <Note tone="danger" role="alert">
+          {NOTES_CLEAR_FAILED}
+        </Note>
+      ) : null}
+      {finalized ? null : (
+        <div>
+          <Button ref={clearRef} type="button" variant="secondary" onClick={() => setConfirming(true)} disabled={readOnly || (!notesView.hasStored && notes.length === 0)}>
+            {NOTES_CLEAR_BUTTON}
+          </Button>
+        </div>
+      )}
+      <GenerateChoiceDialog
+        open={confirming}
+        heading={NOTES_CLEAR_HEADING}
+        safeLabel={NOTES_CLEAR_KEEP_BUTTON}
+        onSafe={() => setConfirming(false)}
+        otherLabel={NOTES_CLEAR_BUTTON}
+        onOther={() => void clear()}
+        afterSafeClose={() => clearRef.current?.focus()}
+      >
+        <p>{NOTES_CLEAR_BODY}</p>
+      </GenerateChoiceDialog>
     </section>
   );
 }
