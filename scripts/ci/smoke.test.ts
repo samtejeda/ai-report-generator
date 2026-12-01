@@ -1,7 +1,39 @@
 import { describe, expect, it } from "vitest";
 import { totpCode } from "./totp.mjs";
+import {
+  ERROR_MARKER,
+  SIGN_IN_LIMIT,
+  applySetCookies,
+  buildManifest,
+  checkBase,
+  cookieHeader,
+  createMasker,
+  endpointId,
+  evaluateRun,
+  isLocalBase,
+  isServerError,
+  makeHops,
+  matchExpectation,
+  parseArgs,
+  parseSetCookie,
+  pointsAtDevDatabase,
+  scanServerLog,
+  selectChecks,
+} from "./smoke-lib.mjs";
+import { runChecks, runSmoke } from "./smoke.mjs";
 
 // No database, no network, no server: everything here runs in the required `checks` job.
+
+const ORIGIN = "http://localhost:4000";
+
+function seededRng(seed = 7) {
+  let s = seed;
+  return () => {
+    s = (s * 48271) % 2147483647;
+    return (s - 1) / 2147483646;
+  };
+}
+const manifest = () => buildManifest({ origin: ORIGIN, runId: "abc123", hops: makeHops(seededRng()) });
 
 describe("totpCode (RFC 6238)", () => {
   // RFC 6238 appendix B, SHA-1, secret "12345678901234567890" (base32 below). The RFC lists 8 digits;
@@ -26,5 +58,378 @@ describe("totpCode (RFC 6238)", () => {
   it("changes with the 30 s step and not inside it", () => {
     expect(totpCode(secret, 30_000)).toBe(totpCode(secret, 59_999));
     expect(totpCode(secret, 30_000)).not.toBe(totpCode(secret, 60_000));
+  });
+});
+
+describe("server-log scanner", () => {
+  it("flags the error marker, Unhandled, Error:, uncaughtException and stack lines, each with its line number", () => {
+    const log = [
+      " ✓ Ready in 275ms",
+      ` ${ERROR_MARKER} something Next caught`,
+      "Unhandled Rejection: nope",
+      "TypeError: Cannot read private member",
+      "    at withResolvedClientIp (file.js:1:1)",
+      "process emitted uncaughtException",
+    ].join("\n");
+    expect(scanServerLog(log).map((f) => [f.line, f.category])).toEqual([
+      [2, "error_marker"],
+      [3, "unhandled"],
+      [4, "error_prefix"],
+      [5, "stack_frame"],
+      [6, "uncaught_exception"],
+    ]);
+  });
+  it("lets ordinary Next output through", () => {
+    const log = [
+      "▲ Next.js 16.4.6",
+      "- Local:        http://localhost:3000",
+      " ✓ Ready in 275ms",
+      " POST /api/auth/sign-in/email 401 in 92ms (compile: 3ms, render: 89ms)",
+      " GET /api/live 200 in 5ms",
+      '{"event":"mail_not_sent"}',
+    ].join("\n");
+    expect(scanServerLog(log)).toEqual([]);
+  });
+  it("exempts only an exact whole line, never a substring", () => {
+    const line = "Error: known harmless line";
+    expect(scanServerLog(line, [line])).toEqual([]);
+    expect(scanServerLog(`  ${line}  `, [line])).toEqual([]); // surrounding whitespace is ignored
+    expect(scanServerLog(`${line} and more`, [line]).length).toBe(1);
+    expect(scanServerLog(line, ["Error: known"]).length).toBe(1);
+  });
+  it("ships with no exemptions", async () => {
+    const lib = await import("./smoke-lib.mjs");
+    expect(lib.LOG_EXEMPTIONS).toEqual([]);
+  });
+});
+
+describe("5xx rule and expectation matching", () => {
+  it("fails every 5xx and passes 4xx", () => {
+    for (const status of [500, 502, 503, 599]) expect(isServerError(status)).toBe(true);
+    for (const status of [200, 307, 401, 404, 429, 499]) expect(isServerError(status)).toBe(false);
+    expect(matchExpectation({ status: 401 }, { status: 500 })).toEqual({ ok: false, reason: "server_error" });
+    expect(matchExpectation({ status: 401 }, { status: 401 })).toEqual({ ok: true });
+    expect(matchExpectation({ status: [400, 401] }, { status: 400 })).toEqual({ ok: true });
+  });
+  it("a 5xx fails even when the expectation lists it", () => {
+    expect(matchExpectation({ status: [500] }, { status: 500 }).ok).toBe(false);
+  });
+  it("a missing answer and a wrong status are failures with fixed reasons", () => {
+    expect(matchExpectation({ status: 200 }, { status: null })).toEqual({ ok: false, reason: "no_response" });
+    expect(matchExpectation({ status: 401 }, { status: 403 })).toEqual({ ok: false, reason: "unexpected_status" });
+  });
+  it("checks a redirect target by path, absolute or relative", () => {
+    expect(matchExpectation({ status: 307, location: "/login" }, { status: 307, location: "/login" }).ok).toBe(true);
+    expect(matchExpectation({ status: 307, location: "/login" }, { status: 307, location: "http://localhost:3000/login" }).ok).toBe(true);
+    expect(matchExpectation({ status: 307, location: "/login" }, { status: 307, location: "/elsewhere" })).toEqual({ ok: false, reason: "unexpected_redirect" });
+    expect(matchExpectation({ status: 307, location: "/login" }, { status: 307, location: null }).ok).toBe(false);
+  });
+});
+
+describe("cookies", () => {
+  it("parses attributes", () => {
+    expect(parseSetCookie("rg.session_token=abc.def; Path=/; Max-Age=43200; HttpOnly; Secure; SameSite=Lax")).toMatchObject({
+      name: "rg.session_token", value: "abc.def", secure: true, httpOnly: true, maxAge: 43200,
+    });
+    expect(parseSetCookie("not a cookie")).toBeNull();
+    expect(parseSetCookie("=novalue")).toBeNull();
+  });
+  it("keeps a Secure and a __Secure- cookie even though the test talks plain http", () => {
+    const jar = applySetCookies(new Map(), ["__Secure-rg.session_token=tok; Path=/; Secure; HttpOnly; Max-Age=60", "other=1; Secure"]);
+    expect(cookieHeader(jar)).toBe("__Secure-rg.session_token=tok; other=1");
+  });
+  it("removes an expired, zero-lifetime or emptied cookie and leaves the old jar untouched", () => {
+    const start = new Map([["a", "1"], ["b", "2"], ["c", "3"], ["d", "4"]]);
+    const now = Date.parse("2026-12-02T12:00:00Z");
+    const next = applySetCookies(
+      start,
+      ["a=; Path=/", "b=2; Max-Age=0", "c=3; Expires=Wed, 01 Jan 2020 00:00:00 GMT", "d=5; Expires=Wed, 01 Jan 2031 00:00:00 GMT"],
+      now,
+    );
+    expect([...next]).toEqual([["d", "5"]]);
+    expect(start.size).toBe(4);
+  });
+});
+
+describe("the manifest", () => {
+  it("lists 27 checks with unique ids, 6 of them read-only", () => {
+    const all = manifest();
+    expect(all.length).toBe(27);
+    expect(new Set(all.map((c) => c.id)).size).toBe(27);
+    const readOnly = selectChecks(all, true);
+    expect(readOnly.map((c) => c.id)).toEqual(["d1", "d2", "d3", "d4", "d5", "x3"]);
+    expect(readOnly.every((c) => c.method === "GET")).toBe(true);
+    expect(selectChecks(all, false)).toBe(all);
+  });
+  it("every POST carries an Origin: the app's own, except the one cross-site check", () => {
+    for (const c of manifest().filter((c) => c.method === "POST")) {
+      const expected = c.id === "x1" ? "https://smoke-other-site.invalid" : ORIGIN;
+      expect(c.headers?.origin, c.id).toBe(expected);
+    }
+  });
+  it("the burst sends one real last hop with a different forged first entry and private header each time", () => {
+    const burst = manifest().filter((c) => c.id.startsWith("c"));
+    expect(burst.length).toBe(SIGN_IN_LIMIT + 1);
+    const xff = burst.map((c) => c.headers!["x-forwarded-for"].split(",").map((s) => s.trim()));
+    expect(new Set(xff.map((e) => e[e.length - 1])).size).toBe(1);
+    expect(new Set(xff.map((e) => e[0])).size).toBe(SIGN_IN_LIMIT + 1);
+    expect(new Set(burst.map((c) => c.headers!["x-resolved-client-ip"])).size).toBe(SIGN_IN_LIMIT + 1);
+    expect(burst.map((c) => c.expect.status)).toEqual([...Array(SIGN_IN_LIMIT).fill(401), 429]);
+  });
+  it("each check group gets its own real hop, all documentation addresses", () => {
+    const hops = makeHops(seededRng(3));
+    const values = Object.values(hops);
+    expect(new Set(values).size).toBe(values.length);
+    for (const ip of values) expect(ip).toMatch(/^(198\.51\.100\.|203\.0\.113\.|2001:db8::)/);
+  });
+  it("a made-up address, never a real one", () => {
+    const body = JSON.parse(manifest().find((c) => c.id === "a1")!.body!);
+    expect(body.email).toMatch(/@example\.invalid$/);
+  });
+});
+
+describe("run verdict", () => {
+  const ok = (id: string) => ({ id, ok: true });
+  it("passes only when every check ran and passed, the log is clean and the server stayed up", () => {
+    expect(evaluateRun({ expectedCount: 2, results: [ok("a"), ok("b")], logFindings: [], serverExit: null })).toEqual({ exitCode: 0, problems: [] });
+  });
+  it("fails a run that did fewer checks than the manifest lists", () => {
+    const v = evaluateRun({ expectedCount: 3, results: [ok("a"), ok("b")], logFindings: [], serverExit: null });
+    expect(v.exitCode).toBe(1);
+    expect(v.problems[0]).toMatch(/^count_mismatch: ran 2 checks, manifest lists 3/);
+  });
+  it("fails a run that did more checks than the manifest lists", () => {
+    expect(evaluateRun({ expectedCount: 1, results: [ok("a"), ok("b")], logFindings: [], serverExit: null }).exitCode).toBe(1);
+  });
+  it("fails on a failed check, a log finding and an early server exit", () => {
+    expect(evaluateRun({ expectedCount: 1, results: [{ id: "a", ok: false, reason: "server_error" }], logFindings: [], serverExit: null }).problems).toEqual(["check_failed: a (server_error)"]);
+    expect(evaluateRun({ expectedCount: 0, results: [], logFindings: [{ line: 4, category: "error_marker" }], serverExit: null }).problems).toEqual(["server_log: line 4 (error_marker)"]);
+    expect(evaluateRun({ expectedCount: 0, results: [], logFindings: [], serverExit: { code: 1, signal: null } }).problems).toEqual(["server_exited_early: code 1, signal none"]);
+  });
+});
+
+/** A stand-in for the app: answers like the real one should, with a rate limit keyed by the chosen forwarded entry. */
+function fakeApp(opts: { key?: "last" | "first" | "none"; status?: (path: string, method: string) => number | undefined } = {}) {
+  const counts = new Map<string, number>();
+  const calls: { method: string; path: string; headers: Headers; init?: RequestInit }[] = [];
+  const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(String(input));
+    const headers = new Headers(init?.headers);
+    const method = init?.method ?? "GET";
+    calls.push({ method, path: url.pathname, headers, init });
+    const forced = opts.status?.(url.pathname, method);
+    if (forced !== undefined) return new Response(null, { status: forced });
+    if (url.pathname === "/api/live" || url.pathname === "/api/health" || url.pathname === "/login") return new Response("ok", { status: 200 });
+    if (url.pathname === "/api/clients") return new Response("{}", { status: 401 });
+    if (url.pathname === "/account") return new Response(null, { status: 307, headers: { location: `${ORIGIN}/login` } });
+    if (url.pathname === "/api/auth/sign-up/email" || url.pathname === "/api/auth/get-session") return new Response("{}", { status: 404 });
+    if (url.pathname === "/api/auth/sign-out") return new Response("{}", { status: 200 });
+    if (url.pathname === "/api/auth/sign-in/email") {
+      if (headers.get("origin") !== ORIGIN) return new Response("{}", { status: 403 });
+      const raw = headers.get("x-forwarded-for") ?? "";
+      const entries = raw.split(",").map((s) => s.trim());
+      const usable = raw.length <= 2048 && raw !== "" && entries[entries.length - 1] !== "";
+      const mode = opts.key ?? "last";
+      const key = mode === "none" ? "all" : !usable ? "shared" : mode === "first" ? entries[0] : entries[entries.length - 1];
+      const n = (counts.get(key) ?? 0) + 1;
+      counts.set(key, n);
+      return new Response("{}", { status: n > SIGN_IN_LIMIT ? 429 : 401 });
+    }
+    return new Response("{}", { status: 404 });
+  }) as typeof fetch;
+  return { fetchImpl, calls };
+}
+
+const quiet = () => undefined;
+
+describe("runSmoke with a fake fetch", () => {
+  const run = (over: Partial<Parameters<typeof runSmoke>[0]> = {}) =>
+    runSmoke({ base: ORIGIN, rng: seededRng(11), runId: "r1", log: quiet, ...over });
+
+  it("passes against an app that behaves", async () => {
+    const app = fakeApp();
+    const r = await run({ fetchImpl: app.fetchImpl });
+    expect(r.problems).toEqual([]);
+    expect(r.exitCode).toBe(0);
+    expect(r.results.length).toBe(27);
+    expect(app.calls.length).toBe(27);
+  });
+  it("exits non-zero when a fake fetch answers 500 to everything", async () => {
+    const r = await run({ fetchImpl: fakeApp({ status: () => 500 }).fetchImpl });
+    expect(r.exitCode).toBe(1);
+    expect(r.problems.filter((p) => p.startsWith("check_failed")).length).toBe(27);
+  });
+  it("exits non-zero when only one request, a sign-out, answers 500 (the #139 shape)", async () => {
+    const r = await run({ fetchImpl: fakeApp({ status: (p, m) => (p === "/api/auth/sign-out" && m === "POST" ? 500 : undefined) }).fetchImpl });
+    expect(r.exitCode).toBe(1);
+    expect(r.problems).toContain("check_failed: b1 (server_error)");
+  });
+  it("a 4xx answer passes where a clean refusal is expected", async () => {
+    const r = await run({ fetchImpl: fakeApp({ status: (p) => (p === "/api/auth/sign-out" ? 400 : undefined) }).fetchImpl });
+    expect(r.exitCode).toBe(0);
+  });
+  it("fails when the server stops answering partway (fewer checks than listed)", async () => {
+    let seen = 0;
+    const app = fakeApp();
+    const r = await run({ fetchImpl: app.fetchImpl, isAlive: () => ++seen <= 3 });
+    expect(r.exitCode).toBe(1);
+    expect(r.problems.some((p) => p.startsWith("count_mismatch: ran 3 checks, manifest lists 27"))).toBe(true);
+  });
+  it("fails on a server-log finding and on an early server exit, even when every request was fine", async () => {
+    const bad = await run({ fetchImpl: fakeApp().fetchImpl, finish: async () => ({ logText: `ok\n ${ERROR_MARKER} boom\n`, serverExit: null }) });
+    expect(bad.exitCode).toBe(1);
+    expect(bad.problems).toEqual(["server_log: line 2 (error_marker)"]);
+    const dead = await run({ fetchImpl: fakeApp().fetchImpl, finish: async () => ({ logText: "", serverExit: { code: 137, signal: null } }) });
+    expect(dead.exitCode).toBe(1);
+  });
+  it("a request that never answers is a failed check, not a hang", async () => {
+    const never = (async (_u: unknown, init?: RequestInit) =>
+      new Promise((_resolve, reject) => init?.signal?.addEventListener("abort", () => reject(new Error("aborted"))))) as typeof fetch;
+    const r = await run({ fetchImpl: never, timeoutMs: 20, readOnly: true });
+    expect(r.exitCode).toBe(1);
+    expect(r.problems).toContain("check_failed: d1 (no_response)");
+  });
+  it("sends redirect: manual and a timeout on every request", async () => {
+    const app = fakeApp();
+    await run({ fetchImpl: app.fetchImpl, readOnly: true });
+    for (const c of app.calls) {
+      expect(c.init?.redirect).toBe("manual");
+      expect(c.init?.signal).toBeInstanceOf(AbortSignal);
+    }
+  });
+});
+
+describe("the rate-limit check (c) goes red for the right reason", () => {
+  const run = (key: "last" | "first" | "none") =>
+    runSmoke({ base: ORIGIN, rng: seededRng(5), runId: "r2", log: quiet, fetchImpl: fakeApp({ key }).fetchImpl });
+  it("passes when the limiter counts the trusted last hop", async () => {
+    expect((await run("last")).exitCode).toBe(0);
+  });
+  it("fails when the limiter counts the forged first entry (the bug the trusted-hop fix removed)", async () => {
+    const r = await run("first");
+    expect(r.exitCode).toBe(1);
+    expect(r.problems).toContain("check_failed: c11 (unexpected_status)");
+  });
+  it("fails when nothing is limited at all", async () => {
+    const r = await run("none");
+    expect(r.exitCode).toBe(1);
+  });
+});
+
+describe("--base and where writes may go", () => {
+  it("knows which bases are local", () => {
+    for (const ok of ["http://localhost:3000", "http://127.0.0.1:8080", "http://[::1]:3000", "https://localhost"]) expect(isLocalBase(ok), ok).toBe(true);
+    for (const no of ["https://app.example.com", "http://localhost.evil.com", "http://127.0.0.1.evil.com", "http://localhost@evil.com", "ftp://localhost", "not a url", ""]) {
+      expect(isLocalBase(no), no).toBe(false);
+    }
+  });
+  it("refuses a non-local base outside --read-only, and never sends a request", async () => {
+    const app = fakeApp();
+    const r = await runSmoke({ base: "https://app.example.com", log: quiet, fetchImpl: app.fetchImpl });
+    expect(r.exitCode).toBe(2);
+    expect(r.problems).toEqual(["remote_base_requires_read_only"]);
+    expect(app.calls.length).toBe(0);
+    expect(checkBase("https://app.example.com", false)).toEqual({ ok: false, reason: "remote_base_requires_read_only" });
+    expect(checkBase("nonsense", true)).toEqual({ ok: false, reason: "base_unparseable" });
+  });
+  it("a non-local base with --read-only sends GET requests only", async () => {
+    const app = fakeApp();
+    const r = await runSmoke({ base: "https://app.example.com", readOnly: true, log: quiet, fetchImpl: app.fetchImpl });
+    expect(r.exitCode).toBe(0);
+    expect(r.results.length).toBe(6);
+    expect(app.calls.every((c) => c.method === "GET")).toBe(true);
+  });
+});
+
+describe("arguments", () => {
+  it("accepts the documented flags", () => {
+    expect(parseArgs([])).toMatchObject({ ok: true, options: { dev: false, both: false, skipBuild: false, readOnly: false, base: null } });
+    expect(parseArgs(["--dev"])).toMatchObject({ ok: true, options: { dev: true } });
+    expect(parseArgs(["--both", "--skip-build"])).toMatchObject({ ok: true, options: { both: true, skipBuild: true } });
+    expect(parseArgs(["--base", "https://x.example", "--read-only"])).toMatchObject({ ok: true, options: { base: "https://x.example", readOnly: true } });
+  });
+  it("refuses unknown, conflicting and incomplete flags", () => {
+    expect(parseArgs(["--nope"])).toEqual({ ok: false, reason: "unknown_argument" });
+    expect(parseArgs(["--dev", "--both"])).toEqual({ ok: false, reason: "dev_and_both_conflict" });
+    expect(parseArgs(["--base"])).toEqual({ ok: false, reason: "base_needs_a_url" });
+    expect(parseArgs(["--base", "--read-only"])).toEqual({ ok: false, reason: "base_needs_a_url" });
+    expect(parseArgs(["--base", "http://localhost:3000", "--dev"])).toEqual({ ok: false, reason: "base_runs_no_server" });
+  });
+});
+
+describe("the output is safe for a public log", () => {
+  const SECRET = "s3cr3t-owner-password-value";
+  const URL_WITH_PASSWORD = `postgresql://owner:${SECRET}@ep-fixture-host-000000.us-east-2.aws.neon.tech/db`;
+  it("masks known secrets, database URLs and long token-like strings", () => {
+    const mask = createMasker([SECRET, "abcd", undefined, "ab"]);
+    const out = mask(`password ${SECRET} url ${URL_WITH_PASSWORD} token ${"a1".repeat(24)} abcd ab`);
+    expect(out).not.toContain(SECRET);
+    expect(out).not.toContain("neon.tech");
+    expect(out).not.toContain("a1a1a1a1");
+    expect(out).toContain("postgres://***");
+    expect(out.endsWith(" *** ab")).toBe(true); // "ab" is too short to treat as a secret, "abcd" is hidden
+  });
+  it("hides the longer secret whole when one secret contains another", () => {
+    expect(createMasker(["pass", "pass-word-long"])("x pass-word-long y")).toBe("x *** y");
+  });
+  it("prints no request body, header value or response body, only ids, methods, paths and statuses", async () => {
+    const lines: string[] = [];
+    const app = fakeApp();
+    await runSmoke({ base: ORIGIN, rng: seededRng(9), runId: "uniq-run-id", log: (l) => lines.push(l), fetchImpl: app.fetchImpl, mask: createMasker([SECRET]) });
+    const text = lines.join("\n");
+    expect(text).not.toContain("uniq-run-id");
+    expect(text).not.toContain("example.invalid");
+    expect(text).not.toMatch(/192\.0\.2\.|198\.51\.100\.|203\.0\.113\.|2001:db8/);
+    expect(text).not.toContain("not-the-password");
+    expect(lines.every((l) => /^(smoke: |PASS |FAIL |PROBLEM )/.test(l))).toBe(true);
+    expect(lines.some((l) => l === "PASS a1 POST /api/auth/sign-in/email -> 401")).toBe(true);
+  });
+  it("masks a secret that appears in a server-log excerpt", async () => {
+    const lines: string[] = [];
+    await runSmoke({
+      base: ORIGIN, rng: seededRng(9), log: (l) => lines.push(l), fetchImpl: fakeApp().fetchImpl, showExcerpts: true,
+      mask: createMasker([SECRET]),
+      finish: async () => ({ logText: `${ERROR_MARKER} failed to connect ${URL_WITH_PASSWORD} with ${SECRET}`, serverExit: null }),
+    });
+    const text = lines.join("\n");
+    expect(text).toContain("server log line 1 (error_marker)");
+    expect(text).not.toContain(SECRET);
+    expect(text).not.toContain("neon.tech");
+  });
+  it("prints no excerpt at all unless asked (CI sets CI, and the log is public)", async () => {
+    const lines: string[] = [];
+    await runSmoke({
+      base: ORIGIN, rng: seededRng(9), log: (l) => lines.push(l), fetchImpl: fakeApp().fetchImpl,
+      finish: async () => ({ logText: `${ERROR_MARKER} something`, serverExit: null }),
+    });
+    expect(lines.join("\n")).not.toContain("server log line");
+    expect(lines).toContain("PROBLEM server_log: line 1 (error_marker)");
+  });
+});
+
+describe("runChecks", () => {
+  it("returns one result per check in order", async () => {
+    const checks = selectChecks(manifest(), true);
+    const results = await runChecks({ base: ORIGIN, checks, fetchImpl: fakeApp().fetchImpl, log: quiet });
+    expect(results.map((r) => r.id)).toEqual(checks.map((c) => c.id));
+    expect(results.every((r) => r.ok)).toBe(true);
+  });
+});
+
+describe("the dev-database guard", () => {
+  const test = "postgresql://o:p@ep-fixture-test-000001-pooler.us-east-2.aws.neon.tech/db";
+  const devPooled = "postgresql://o:p@ep-fixture-dev-000002-pooler.us-east-2.aws.neon.tech/db";
+  const devDirect = "postgresql://o:p@ep-fixture-dev-000002.us-east-2.aws.neon.tech/db";
+  it("reads the endpoint, pooled or direct", () => {
+    expect(endpointId(test)).toBe("ep-fixture-test-000001");
+    expect(endpointId(devDirect)).toBe(endpointId(devPooled));
+    expect(endpointId("nonsense")).toBeNull();
+  });
+  it("refuses the same endpoint as a DATABASE_URL line in .env.local, however it is quoted", () => {
+    const env = `# dev\nDATABASE_URL="${devPooled}"\nDATABASE_URL_UNPOOLED=${devDirect}\nOTHER=x\n`;
+    expect(pointsAtDevDatabase(devDirect, env)).toBe(true);
+    expect(pointsAtDevDatabase(devPooled, `export DATABASE_URL='${devDirect}'`)).toBe(true);
+    expect(pointsAtDevDatabase(test, env)).toBe(false);
+    expect(pointsAtDevDatabase(test, "")).toBe(false);
   });
 });

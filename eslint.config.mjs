@@ -32,6 +32,7 @@ const PROCESS_ENV_ALLOWED = [
   "scripts/bootstrap-owner.mjs", //   creates a practice and its first owner; reads DATABASE_URL_UNPOOLED on purpose (approved exception)
   "scripts/seed-report-template.mjs", // creates a practice's first report template and a placeholder prompt; reads DATABASE_URL_UNPOOLED on purpose (approved exception, Sam 2026-10-21)
   "scripts/db-status.mjs", //         read-only "is this database up to date?" check; reads DATABASE_URL_UNPOOLED (owner credential) on purpose, prints only a masked endpoint name, refuses non-Neon hosts
+  "scripts/ci/smoke.mjs", //          CI and local smoke test of the built app: reads TEST_DATABASE_URL and TEST_APP_ROLE_PASSWORD (scratch Neon branch only, from .env.test.local), refuses the dev endpoint, hands the server a clean environment of its own
   "scripts/ci/reset-ci-database.mjs", // CI only: reads CI_DATABASE_URL (owner credential of the CI-only Neon project) and CI_DATABASE_HOST; refuses any other host
   "lib/db/integration.test.ts", //    TEST_DATABASE_URL / TEST_APP_ROLE_PASSWORD (scratch Neon branch, tests only)
   "lib/auth/auth.integration.test.ts", // same TEST_* variables, for the auth flows
