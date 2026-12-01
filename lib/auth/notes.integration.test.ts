@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import * as schema from "@/lib/db/schema";
 import { getEnv } from "@/lib/env";
+import { NOTES_SAVES_PER_MINUTE } from "@/lib/reports/notes-limits";
 import { seedReportTemplate, TEMPLATE_STRUCTURE } from "@/scripts/seed-report-template.mjs";
 import { ENABLED, startHarness, type Handler, type Person } from "./integration-harness";
 
@@ -284,6 +285,102 @@ describe.skipIf(!ENABLED)("session notes routes and generating from stored notes
       expect(deleted).toHaveLength(1);
       expect(deleted[0]).toMatchObject({ actorUserId: A.assoc.userId, metadata: { role: "associate", length: `${STORED} Longer.`.length } });
       expectClean("audit log", JSON.stringify(await allAudit(A.orgId)));
+      expectClean("console", consoleOut.join("\n"));
+    });
+  });
+
+  // ---------------------------------------------------------------------------------------
+  describe("the autosave limit (90 saves per person per minute, key notes_save)", () => {
+    let A: Practice;
+    const MISSING = "00000000-0000-4000-8000-000000000000";
+    beforeAll(async () => {
+      A = await makePractice("lim");
+      await assign(A.orgId, A.c1.id, A.assoc2, A.owner); // a second associate who may see the report
+    });
+    /** Waits (database clock) until at least `seconds` remain in the minute, so a count cannot straddle a boundary. */
+    async function roomInMinute(seconds: number) {
+      const left = async () => Number((await h.owner.execute(sql`select extract(epoch from (date_trunc('minute', now()) + interval '1 minute' - now()))::float8 as s`)).rows[0].s);
+      const wait = await left();
+      if (wait < seconds) await new Promise((r) => setTimeout(r, (wait + 0.5) * 1000));
+    }
+    /** Puts a person's counter at `used` saves in the CURRENT minute (a fixture, as the table owner); 90 real calls would straddle a minute on a slow link. */
+    const setUsed = (who: Person, used: number) =>
+      h.owner.execute(sql`update read_limit_counters set count = ${used}, window_start = date_trunc('minute', now()) where user_id = ${who.userId} and key = 'notes_save'`);
+    const counterOf = async (who: Person) =>
+      (await h.owner.select().from(schema.readLimitCounters).where(and(eq(schema.readLimitCounters.userId, who.userId), eq(schema.readLimitCounters.key, "notes_save"))))[0];
+
+    it("the 90th save in a minute is served and the 91st is a 429 with Retry-After; the same answer for a made-up and a foreign report; nothing is written; another person is unaffected", async () => {
+      await roomInMinute(45);
+      const r = await mkReport(A);
+      const who = A.assoc;
+      expect((await put(who, r.reportId, `${STORED} one`)).status).toBe(200); // creates the person's counter
+      await setUsed(who, NOTES_SAVES_PER_MINUTE - 1);
+      expect((await put(who, r.reportId, `${STORED} ninety`)).status).toBe(200);
+
+      const over = await put(who, r.reportId, `${STORED} ninety-one`);
+      expect(over.status).toBe(429);
+      expect(over.json.error?.code).toBe("rate_limited");
+      const wait = Number(over.headers.get("retry-after"));
+      expect(wait).toBeGreaterThanOrEqual(1);
+      expect(wait).toBeLessThanOrEqual(60);
+      expect(over.headers.get("cache-control")).toBe("private, no-store");
+      expect(Object.keys(over.json)).toEqual(["error"]);
+      expect((await noteRows(r.reportId)).map((n) => n.content)).toEqual([`${STORED} ninety`]); // the refused save wrote nothing
+
+      // Counted before any report is looked up: a made-up id and another practice's report get the identical 429.
+      const B = await makePractice("limb", { lean: true });
+      const foreign = await mkReport(B);
+      for (const id of [MISSING, foreign.reportId]) {
+        const res = await put(who, id, `${STORED} probe`);
+        expect(res.status).toBe(429);
+        expect(res.text).toBe(over.text);
+      }
+      // A bad body is still a 400, decided before anything is counted.
+      expect((await put(who, r.reportId, "   ")).status).toBe(400);
+      // Other people (same practice, other practice) are untouched.
+      for (const other of [A.owner, A.assoc2, B.owner]) {
+        const own = other === B.owner ? foreign : r;
+        expect((await put(other, own.reportId, `${STORED} other`)).status, other.label).toBe(200);
+      }
+    });
+
+    it("GET and DELETE are not counted, and the 429s do not grow the counter", async () => {
+      await roomInMinute(20);
+      const r = await mkReport(A);
+      const who = A.owner;
+      expect((await put(who, r.reportId, STORED)).status).toBe(200);
+      const before = (await counterOf(who)).count;
+      for (let i = 0; i < 4; i++) await notes("GET", who, r.reportId);
+      await notes("DELETE", who, r.reportId);
+      expect((await counterOf(who)).count).toBe(before);
+
+      await setUsed(who, NOTES_SAVES_PER_MINUTE);
+      for (let i = 0; i < 3; i++) expect((await put(who, r.reportId, STORED)).status).toBe(429);
+      expect((await counterOf(who)).count).toBe(NOTES_SAVES_PER_MINUTE + 1);
+      expect((await notes("GET", who, r.reportId)).status).toBe(200); // reading is never limited
+      const rows = await h.owner.select().from(schema.readLimitCounters).where(and(eq(schema.readLimitCounters.userId, who.userId), eq(schema.readLimitCounters.key, "notes_save")));
+      expect(rows).toHaveLength(1);
+    });
+
+    it("the count restarts in a new minute", async () => {
+      const r = await mkReport(A);
+      const who = A.assoc2;
+      expect((await put(who, r.reportId, STORED)).status).toBe(200);
+      await h.owner.execute(sql`update read_limit_counters set count = ${NOTES_SAVES_PER_MINUTE + 1}, window_start = date_trunc('minute', now()) - interval '2 minutes' where user_id = ${who.userId} and key = 'notes_save'`);
+      expect((await put(who, r.reportId, `${STORED} again`)).status).toBe(200);
+      expect((await counterOf(who)).count).toBe(1);
+    });
+
+    it("a refused save writes no audit row and no text anywhere", async () => {
+      const r = await mkReport(A);
+      const who = A.owner;
+      await put(who, r.reportId, STORED);
+      await setUsed(who, NOTES_SAVES_PER_MINUTE);
+      const before = (await allAudit(A.orgId)).length;
+      const res = await put(who, r.reportId, `${BODY} refused`);
+      expect(res.status).toBe(429);
+      expect((await allAudit(A.orgId)).length).toBe(before);
+      expectClean("429 body", res.text);
       expectClean("console", consoleOut.join("\n"));
     });
   });

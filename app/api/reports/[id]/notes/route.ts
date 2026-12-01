@@ -5,6 +5,7 @@ import { audit } from "@/lib/audit";
 import { guardedRoute } from "@/lib/auth/guard";
 import { deleteReportNotes, notesTextProblem, readReportNotes, saveReportNotes } from "@/lib/db/report-notes";
 import { MAX_NOTES_CHARS } from "@/lib/reports/generation-limits";
+import { NOTES_SAVES_PER_MINUTE } from "@/lib/reports/notes-limits";
 
 const params = z.object({ id: z.uuid() });
 // The raw body is bounded before it is parsed: notes may hold multi-byte characters and JSON escapes.
@@ -36,7 +37,8 @@ export const GET = guardedRoute<{ id: string }>({
 });
 
 // Replaces the text. Blank text is a 400 (clearing is DELETE); over 20,000 characters or a NUL is a 400; a
-// finalized report keeps no notes (409). Saving the same text again changes nothing.
+// finalized report keeps no notes (409). Saving the same text again changes nothing. Limit: 90 saves per
+// person per minute (429 with Retry-After), counted before the report is looked up.
 export const PUT = guardedRoute<{ id: string }>({
   roles: ["owner", "associate"], // REPORT_WRITE_ROLES
   resource: "report",
@@ -48,9 +50,10 @@ export const PUT = guardedRoute<{ id: string }>({
     const body = putBody.safeParse(raw.value);
     if (!body.success || notesTextProblem(body.data.content) !== null) return jsonError("validation_failed");
 
-    const result = await saveReportNotes(session, { reportId: ids.data.id, content: body.data.content });
+    const result = await saveReportNotes(session, { reportId: ids.data.id, content: body.data.content, savesPerMinute: NOTES_SAVES_PER_MINUTE });
     if (!result.ok) {
       if (result.reason === "not_found") return jsonError("not_found");
+      if (result.reason === "rate_limited") return jsonError("rate_limited", { retryAfterSeconds: result.retryAfterSeconds });
       return result.reason === "closed" ? jsonError("conflict") : jsonError("validation_failed");
     }
     if (result.created) {

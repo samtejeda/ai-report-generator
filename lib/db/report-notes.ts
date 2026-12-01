@@ -99,13 +99,20 @@ export async function readReportNotes(session: SessionContext, reportId: string,
 }
 
 /** `created` is true only for the first save of a report's notes (the routes audit that one, and a delete). */
-export type SaveNotesResult = { ok: true; notes: NotesMeta; created: boolean } | { ok: false; reason: "not_found" | "closed" | NotesTextProblem };
+export type SaveNotesResult =
+  | { ok: true; notes: NotesMeta; created: boolean }
+  | { ok: false; reason: "not_found" | "closed" | NotesTextProblem }
+  | { ok: false; reason: "rate_limited"; retryAfterSeconds: number };
 
 /**
  * Creates or replaces the report's notes. A different text clears the cached extraction (the database
  * does it); saving the same text again changes nothing and keeps the cache. A finalized report keeps no notes.
+ *
+ * `savesPerMinute` is the per-person autosave limit (lib/reports/notes-limits.ts). The save is counted in the
+ * same transaction, after the text is checked and BEFORE the report is looked up, so a 429 is the same for a
+ * visible, a foreign and a missing report. No audit row (see the notes route).
  */
-export async function saveReportNotes(session: SessionContext, input: { reportId: string; content: string }, db?: Db): Promise<SaveNotesResult> {
+export async function saveReportNotes(session: SessionContext, input: { reportId: string; content: string; savesPerMinute: number }, db?: Db): Promise<SaveNotesResult> {
   assertNotesRole(session);
   const problem = notesTextProblem(input.content);
   if (problem) return { ok: false, reason: problem };
@@ -114,6 +121,8 @@ export async function saveReportNotes(session: SessionContext, input: { reportId
   const once = (): Promise<SaveNotesResult> =>
     scrubbed(() =>
       tenantDb({ organizationId: session.organizationId }, db).transaction(async (t): Promise<SaveNotesResult> => {
+        const used = await t.countRead(session.userId, "notes_save", input.savesPerMinute);
+        if (used.count > input.savesPerMinute) return { ok: false, reason: "rate_limited", retryAfterSeconds: used.secondsLeft };
         const [report] = await t.find(reports, { where: and(eq(reports.id, input.reportId), visible), limit: 1 });
         if (!report) return { ok: false, reason: "not_found" };
         if (report.status === "finalized") return { ok: false, reason: "closed" };
