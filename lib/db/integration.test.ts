@@ -1214,6 +1214,24 @@ describe.skipIf(!ENABLED)("database integration (Neon test branch)", () => {
       await expectPgError(owner.execute(sql`update read_limit_counters set count = -1 where user_id = ${u}`), CHECK_VIOLATION);
       await expectPgError(owner.execute(sql`insert into read_limit_counters (organization_id, user_id, key, window_start) values (${A.orgId}, ${u}, 'something_else', now())`), CHECK_VIOLATION);
     });
+
+    it("accepts the key notes_save (migration 0020) and still refuses a key off the list, counting each key on its own", async () => {
+      await roomInMinute(15);
+      const u = await person(A.orgId, "notes-save");
+      // Through the app path, with the app role's grants and row security.
+      expect((await inTx(A.orgId, (t) => t.countRead(u, "notes_save", 90))).count).toBe(1);
+      expect((await inTx(A.orgId, (t) => t.countRead(u, "notes_save", 90))).count).toBe(2);
+      // The same person's report_state count is separate (one row per person and key).
+      expect((await hit(A.orgId, u)).count).toBe(1);
+      const rows = await owner.select().from(schema.readLimitCounters).where(eq(schema.readLimitCounters.userId, u));
+      expect(rows.map((r) => r.key).sort()).toEqual(["notes_save", "report_state"]);
+      // The database itself (owner credential, no application code in the way): the new key is accepted, a near miss is not.
+      const v = await person(A.orgId, "notes-save-raw");
+      await owner.execute(sql`insert into read_limit_counters (organization_id, user_id, key, window_start) values (${A.orgId}, ${v}, 'notes_save', now())`);
+      await expectPgError(owner.execute(sql`insert into read_limit_counters (organization_id, user_id, key, window_start) values (${A.orgId}, ${v}, 'notes_save ', now())`), CHECK_VIOLATION);
+      await expectPgError(owner.execute(sql`insert into read_limit_counters (organization_id, user_id, key, window_start) values (${A.orgId}, ${v}, 'NOTES_SAVE', now())`), CHECK_VIOLATION);
+      await expectPgError(owner.execute(sql`insert into read_limit_counters (organization_id, user_id, key, window_start) values (${A.orgId}, ${v}, 'something_else', now())`), CHECK_VIOLATION);
+    });
   });
 
   describe("invitations (migration 0015)", () => {
