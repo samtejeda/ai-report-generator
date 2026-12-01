@@ -41,7 +41,7 @@ describe("callGenerateSection", () => {
 
   it("on success returns the version and flags and never the generated text", async () => {
     fetchMock.mockResolvedValue(json({ data: { outcome: "generated", reportStatus: "generated", section: { id: SECTION, version: 2, editType: "ai_regenerated_section", text: "SECRET-TEXT" }, flags: ["sensitive_content_detected"] } }));
-    const result = await callGenerateSection(REPORT, SECTION, { baseVersion: 1, notes: "NOTES-SECRET" }, true);
+    const result = await callGenerateSection(REPORT, SECTION, { baseVersion: 1 }, true);
     expect(result).toEqual({ kind: "generated", version: 2, flags: ["sensitive_content_detected"] });
     expect(JSON.stringify(result)).not.toMatch(/SECRET/);
   });

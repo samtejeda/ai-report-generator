@@ -10,8 +10,8 @@ import { GENERATION_ROUTE_MAX_SECONDS, GENERATION_STUB_ROUTE_SECONDS } from "@/l
  *  - for the two "needs_confirmation" answers only the reason, the missing categories (a closed
  *    list) and the sensitive boolean.
  * The generated TEXT in the response is never read into the page's state: the page re-reads the
- * stored text from the database. The session notes in the request body are never kept here (they
- * are an argument, sent once, and gone). `failure: null` means the request never arrived;
+ * stored text from the database. The request carries no session notes at all (the server reads the
+ * stored ones). `failure: null` means the request never arrived;
  * `{ status: 0, code: "timeout" }` means the browser gave up waiting. Nothing here is a gate.
  */
 
@@ -21,8 +21,11 @@ export type ReviewFlag = (typeof REVIEW_FLAGS)[number];
 export const MISSING_CATEGORIES = ["observations", "test_scores", "quotes", "family_context"] as const;
 export type MissingCategory = (typeof MISSING_CATEGORIES)[number];
 
-/** What the request carries. `notes` and `confirm` are real-mode only; the stub's strict body refuses them. */
-export type GenerateBody = { baseVersion: number; replaceEdited?: true; notes?: string; confirm?: true };
+/**
+ * What the request carries. `confirm` is real-mode only (the stub's strict body refuses it). The
+ * session notes are NOT part of it: the server reads the stored notes (API.md, "Session notes").
+ */
+export type GenerateBody = { baseVersion: number; replaceEdited?: true; confirm?: true };
 
 export type GenerateAnswer =
   | { kind: "generated"; version: number | null; flags: ReviewFlag[] }
