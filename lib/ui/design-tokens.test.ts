@@ -123,6 +123,11 @@ const NOT_YET_RESTYLED = [
   "components/auth/login-form.tsx",
   "components/auth/mfa-setup.tsx",
   "components/auth/reset-password-form.tsx",
+  // Added 2026-12-02: these two came in with the QR code PR (#141), merged before this test existed on main. The QR drawing
+  // is deliberately black on white (a fixed contrast so a phone can scan it in both themes); the restyle of the MFA screens
+  // keeps that and takes the rest of the colours from tokens, then removes them from this list.
+  "components/auth/setup-key-panel.tsx",
+  "components/auth/totp-qr-code.tsx",
   "components/reports/download-unsaved-dialog.tsx",
   "components/reports/finalize-blocked-dialog.tsx",
   "components/reports/generate-choice-dialog.tsx",
