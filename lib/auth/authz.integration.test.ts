@@ -183,7 +183,7 @@ describe.skipIf(!ENABLED)("authorization through the real routes (Neon test bran
     vi.spyOn(console, "info").mockImplementation(() => {});
 
     const server = await import("./server");
-    handle = (request) => server.getAuth().handler(withResolvedClientIp(request));
+    handle = async (request) => server.getAuth().handler(await withResolvedClientIp(request));
     hashPassword = (await server.getAuth().$context).password.hash;
     clientsGET = (await import("@/app/api/clients/route")).GET as Handler;
     clientGET = (await import("@/app/api/clients/[id]/route")).GET as Handler;

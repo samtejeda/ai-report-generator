@@ -121,21 +121,21 @@ describe("withResolvedClientIp: what Better Auth is shown", () => {
   const req = (headers: Record<string, string>, init: RequestInit = {}) =>
     new Request("http://localhost:3000/api/auth/sign-in/email", { method: "POST", body: "{}", ...init, headers });
 
-  it("sets the private header from the trusted entry, not the forged one", () => {
-    const out = withResolvedClientIp(req({ "x-forwarded-for": "6.6.6.6, 203.0.113.5" }));
+  it("sets the private header from the trusted entry, not the forged one", async () => {
+    const out = await withResolvedClientIp(req({ "x-forwarded-for": "6.6.6.6, 203.0.113.5" }));
     expect(out.headers.get(RESOLVED_CLIENT_IP_HEADER)).toBe("203.0.113.5");
   });
 
-  it("removes a private header the caller sent, whatever else happens", () => {
+  it("removes a private header the caller sent, whatever else happens", async () => {
     const forged = { [RESOLVED_CLIENT_IP_HEADER]: "6.6.6.6" };
-    expect(withResolvedClientIp(req({ ...forged, "x-forwarded-for": "6.6.6.6, 203.0.113.5" })).headers.get(RESOLVED_CLIENT_IP_HEADER)).toBe("203.0.113.5");
-    expect(withResolvedClientIp(req(forged)).headers.has(RESOLVED_CLIENT_IP_HEADER)).toBe(false);
+    expect((await withResolvedClientIp(req({ ...forged, "x-forwarded-for": "6.6.6.6, 203.0.113.5" }))).headers.get(RESOLVED_CLIENT_IP_HEADER)).toBe("203.0.113.5");
+    expect((await withResolvedClientIp(req(forged))).headers.has(RESOLVED_CLIENT_IP_HEADER)).toBe(false);
     vi.stubEnv("TRUSTED_PROXY_HOPS", "0");
-    expect(withResolvedClientIp(req({ ...forged, "x-forwarded-for": "203.0.113.5" })).headers.has(RESOLVED_CLIENT_IP_HEADER)).toBe(false);
+    expect((await withResolvedClientIp(req({ ...forged, "x-forwarded-for": "203.0.113.5" }))).headers.has(RESOLVED_CLIENT_IP_HEADER)).toBe(false);
   });
 
   it("carries the method, url, other headers and body through", async () => {
-    const out = withResolvedClientIp(req({ "x-forwarded-for": "203.0.113.5", "content-type": "application/json", origin: "http://localhost:3000" }, { body: '{"a":1}' }));
+    const out = await withResolvedClientIp(req({ "x-forwarded-for": "203.0.113.5", "content-type": "application/json", origin: "http://localhost:3000" }, { body: '{"a":1}' }));
     expect(out.method).toBe("POST");
     expect(out.url).toBe("http://localhost:3000/api/auth/sign-in/email");
     expect(out.headers.get("content-type")).toBe("application/json");
@@ -143,14 +143,34 @@ describe("withResolvedClientIp: what Better Auth is shown", () => {
     expect(await out.text()).toBe('{"a":1}');
   });
 
-  it("leaves the caller's own x-forwarded-for untouched (audit and limits read it with the hop rule)", () => {
-    const out = withResolvedClientIp(req({ "x-forwarded-for": "6.6.6.6, 203.0.113.5" }));
+  it("leaves the caller's own x-forwarded-for untouched (audit and limits read it with the hop rule)", async () => {
+    const out = await withResolvedClientIp(req({ "x-forwarded-for": "6.6.6.6, 203.0.113.5" }));
     expect(out.headers.get("x-forwarded-for")).toBe("6.6.6.6, 203.0.113.5");
   });
 
-  it("works for a GET with no body", () => {
-    const out = withResolvedClientIp(new Request("http://localhost:3000/api/auth/get-session", { headers: { "x-forwarded-for": "203.0.113.5" } }));
+  it("works for a GET with no body", async () => {
+    const out = await withResolvedClientIp(new Request("http://localhost:3000/api/auth/get-session", { headers: { "x-forwarded-for": "203.0.113.5" } }));
     expect(out.method).toBe("GET");
     expect(out.headers.get(RESOLVED_CLIENT_IP_HEADER)).toBe("203.0.113.5");
+  });
+
+  // Regression (2026-12-02): under `next dev` the incoming request is Next's own Request class, and
+  // `new Request(thatRequest, ...)` threw "Cannot read private member #state ..." (a 500 on every auth POST,
+  // sign-out and sign-in included). A plain Request in a test cannot show that, so this one is NOT a Request:
+  // an object with only the public members, whose private state any Request constructor would choke on.
+  it("reads only public members of the incoming request (works for a request of another class)", async () => {
+    class ForeignRequest {
+      readonly url = "http://localhost:3000/api/auth/sign-out";
+      readonly method = "POST";
+      readonly headers = new Headers({ "x-forwarded-for": "6.6.6.6, 203.0.113.5", origin: "http://localhost:3000" });
+      async arrayBuffer() {
+        return new TextEncoder().encode("{}").buffer as ArrayBuffer;
+      }
+    }
+    const out = await withResolvedClientIp(new ForeignRequest() as unknown as Request);
+    expect(out.method).toBe("POST");
+    expect(out.url).toBe("http://localhost:3000/api/auth/sign-out");
+    expect(out.headers.get(RESOLVED_CLIENT_IP_HEADER)).toBe("203.0.113.5");
+    expect(await out.text()).toBe("{}");
   });
 });

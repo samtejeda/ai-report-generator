@@ -18,7 +18,7 @@ async function handle(request: Request): Promise<Response> {
   if (refused) return refused;
   // Better Auth reads the client address from a private header we set from the trusted hop (lib/auth/client-ip.ts),
   // never from the caller-controlled x-forwarded-for, so its limiter and our limits count the same address.
-  return getAuth().handler(withResolvedClientIp(request));
+  return getAuth().handler(await withResolvedClientIp(request));
 }
 
 export const GET = handle;
