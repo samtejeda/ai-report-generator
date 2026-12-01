@@ -39,21 +39,20 @@ export const withReplaceConfirmed = (run: Run): Run => ({ ...run, replaceEdited:
 export const withThinConfirmed = (run: Run): Run => ({ ...run, confirm: true });
 
 /**
- * The request body. Stub mode sends the two version fields only (its body is strict and refuses
- * notes). Real mode adds the notes, and `confirm: true` only when the run holds the person's
- * confirmation. Absent means false; the page never sends `false` or `true` by default.
+ * The request body. It never carries the session notes: the server reads the stored ones, which
+ * the page has just saved (components/reports/generation-context.tsx flushes the autosave before
+ * every call). Stub mode sends the two version fields only (its body is strict and refuses
+ * `confirm`). Real mode adds `confirm: true` only when the run holds the person's confirmation.
+ * Absent means false; the page never sends `false` or `true` by default.
  */
-export function buildGenerateBody(input: { realMode: boolean; notes: string; baseVersion: number; run: Run }): GenerateBody {
+export function buildGenerateBody(input: { realMode: boolean; baseVersion: number; run: Run }): GenerateBody {
   const body: GenerateBody = { baseVersion: input.baseVersion };
   if (input.run.replaceEdited) body.replaceEdited = true;
-  if (input.realMode) {
-    body.notes = input.notes;
-    if (input.run.confirm) body.confirm = true;
-  }
+  if (input.realMode && input.run.confirm) body.confirm = true;
   return body;
 }
 
-/** Real mode needs notes the route will accept (1 to 20,000 characters, not blank). Stub needs none. */
+/** Real mode needs notes in the box (the route accepts 1 to 20,000 characters, not blank). Stub needs none. */
 export function notesReady(realMode: boolean, notes: string): boolean {
   return !realMode || notes.trim().length > 0;
 }
