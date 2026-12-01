@@ -9,7 +9,7 @@ import { GenerateChoiceDialog } from "@/components/reports/generate-choice-dialo
 import { useGeneration } from "@/components/reports/generation-context";
 import { callGenerateSection } from "@/lib/reports/generate-call";
 import type { GenerateOffer } from "@/lib/reports/generate-control";
-import { buildGenerateBody, checkBeforeGenerate, newRun, nextStep, NOTES_BOX_ID, notesReady, questionLabels, withReplaceConfirmed, withThinConfirmed, type Question, type Run } from "@/lib/reports/generate-flow";
+import { buildGenerateBody, checkBeforeGenerate, newRun, nextStep, NOTES_BOX_ID, questionLabels, withReplaceConfirmed, withThinConfirmed, type Question, type Run } from "@/lib/reports/generate-flow";
 import {
   GENERATE_NEEDS_EMPTY_BOX,
   GENERATE_RUNNING_LABEL,
@@ -22,6 +22,7 @@ import {
   NOTES_NEEDED,
   REGENERATE_NOTE,
 } from "@/lib/reports/generate-messages";
+import { NOTES_FLUSH_FAILED } from "@/lib/reports/notes-messages";
 import { unsavedStore } from "@/lib/ui/unsaved-store";
 import { useResetWhenHidden } from "@/lib/ui/reset-when-hidden";
 
@@ -33,8 +34,9 @@ import { useResetWhenHidden } from "@/lib/ui/reset-when-hidden";
 // server says the notes are thin, or that the current text is a person's own edit, NOTHING has
 // been generated: a dialog asks, and only the person's click on its second button repeats the call
 // with `confirm` or `replaceEdited` (each only for its own question; the safe button is the
-// default, has focus and is what Esc does). The notes come from the provider's memory and are
-// sent, never kept here. On success the page re-reads itself: the stored text, version and review
+// default, has focus and is what Esc does). The session notes are NOT sent: the server reads the
+// stored ones, so the autosave is flushed first and, if the server cannot be given exactly what is
+// in the box, nothing is generated (it would use older notes). On success the page re-reads itself: the stored text, version and review
 // flags come from the database, not from the response.
 export function GenerateSectionButton({
   reportId,
@@ -79,7 +81,16 @@ export function GenerateSectionButton({
     setMessage(null);
     setResult(null);
     setWorking(true);
-    const body = buildGenerateBody({ realMode, notes: gen.notes, baseVersion: version, run });
+    // The server reads the stored notes, so they must hold exactly what is in the box first.
+    if (realMode) {
+      const saved = await gen.flushNotes();
+      if (!saved.ok) {
+        gen.endRun();
+        setWorking(false);
+        return setMessage(NOTES_FLUSH_FAILED);
+      }
+    }
+    const body = buildGenerateBody({ realMode, baseVersion: version, run });
     const answer = await callGenerateSection(reportId, sectionId, body, realMode);
     gen.endRun();
     setWorking(false);
@@ -125,7 +136,9 @@ export function GenerateSectionButton({
   }
 
   const needsEmptyBox = offer === "generate" && boxHasText;
-  const notesOk = notesReady(realMode, gen.notes);
+  const notesOk = gen.notesReady;
+  // "Add your notes" only once the stored notes have been read (before that the box is just loading).
+  const notesMissing = realMode && gen.notesLoaded && !gen.notesReady;
   const noteId = `generate-note-${sectionId}`;
   const labels = questionLabels(dialog);
 
@@ -137,7 +150,7 @@ export function GenerateSectionButton({
       <p id={noteId}>{generateNote(realMode)}</p>
       {offer === "regenerate" ? <p>{REGENERATE_NOTE}</p> : null}
       {needsEmptyBox && !busy ? <p>{GENERATE_NEEDS_EMPTY_BOX}</p> : null}
-      {!notesOk && !busy ? <p>{NOTES_NEEDED}</p> : null}
+      {notesMissing && !busy ? <p>{NOTES_NEEDED}</p> : null}
       {working ? <p role="status">{generateWorkingStatus(realMode)}</p> : null}
       {working && realMode ? <p>{GENERATE_WORKING_CLOSE}</p> : null}
       {result ? (

@@ -2,9 +2,10 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 // There is no component-test tooling, so the rules that must not regress are read from the source,
-// like download-button.test.ts: the session notes never leave memory, they survive a switch to
-// another browser tab, the page hides the controls from an admin, and the two confirmations are
-// only ever sent from the person's own click on a dialog's second button.
+// like download-button.test.ts: the session notes live on the server and nowhere else in the
+// browser, they survive a switch to another browser tab and leaving the page, the page hides the
+// controls from an admin, and the two confirmations are only ever sent from the person's own click
+// on a dialog's second button.
 const read = (f: string) => readFileSync(new URL(`../../${f}`, import.meta.url), "utf8");
 
 const NOTES_FILES = [
@@ -15,6 +16,9 @@ const NOTES_FILES = [
   "components/reports/generate-dialog-body.tsx",
   "lib/reports/generate-call.ts",
   "lib/reports/generate-flow.ts",
+  "lib/reports/notes-autosave.ts",
+  "lib/reports/notes-call.ts",
+  "lib/reports/notes-messages.ts",
 ];
 
 const provider = read("components/reports/generation-context.tsx");
@@ -34,7 +38,7 @@ function body(src: string, signature: string): string {
   return rest.slice(0, end === -1 ? rest.length : end);
 }
 
-describe("the session notes never leave memory", () => {
+describe("the session notes live on the server and nowhere else in the browser", () => {
   it("nothing here writes to storage, an address, a cookie or a log", () => {
     for (const file of NOTES_FILES) {
       const src = read(file);
@@ -45,10 +49,35 @@ describe("the session notes never leave memory", () => {
     expect(box).not.toMatch(/<form|\sname=/);
     expect(box).toMatch(/autoComplete="off"/);
   });
-  it("the notes reach the request through the body builder only, and the call sends one JSON body", () => {
-    expect(button.match(/gen\.notes/g)?.length).toBe(2); // one to build the body, one to check they are not blank
-    expect(button).toMatch(/buildGenerateBody\(\{ realMode, notes: gen\.notes,/);
+  it("Generate never sends the notes: the server reads the stored ones, after the autosave was flushed", () => {
+    expect(button).not.toMatch(/gen\.notes\b/);
+    expect(button).toMatch(/buildGenerateBody\(\{ realMode, baseVersion: version, run \}\)/);
+    const flow = read("lib/reports/generate-flow.ts");
+    const builder = flow.slice(flow.indexOf("export function buildGenerateBody"), flow.indexOf("/** Real mode needs notes"));
+    expect(builder.length).toBeGreaterThan(50);
+    expect(builder).not.toMatch(/notes/i);
     expect(read("lib/reports/generate-call.ts")).toMatch(/body: JSON\.stringify\(body\)/);
+    expect(read("lib/reports/generate-call.ts")).not.toMatch(/notes\??:/);
+  });
+  it("the autosave is flushed and awaited before the route is called, and a failed flush stops the run", () => {
+    const flush = button.indexOf("await gen.flushNotes()");
+    const call = button.indexOf("await callGenerateSection(");
+    expect(flush).toBeGreaterThan(-1);
+    expect(call).toBeGreaterThan(flush);
+    const between = button.slice(flush, call);
+    expect(between).toMatch(/if \(!saved\.ok\) \{[\s\S]*gen\.endRun\(\);[\s\S]*return setMessage\(NOTES_FLUSH_FAILED\);/);
+  });
+  it("the only requests that carry the notes are GET, PUT and DELETE on the notes route, with the id as the whole path", () => {
+    const call = read("lib/reports/notes-call.ts");
+    expect(call.match(/fetch\(/g)).toHaveLength(1);
+    expect(call).toMatch(/fetch\(notesUrl\(reportId\)/);
+    expect(call).toMatch(/`\/api\/reports\/\$\{reportId\}\/notes`/);
+    expect(call).toMatch(/cache: "no-store"/);
+  });
+  it("only the box and the autosave handle the text, and neither puts it in an attribute other than the textarea's value", () => {
+    expect(box.match(/value=/g)).toHaveLength(1);
+    expect(box).toMatch(/value=\{finalized \? "" : notes\}/);
+    expect(box).not.toMatch(/data-|title=\{|placeholder=\{notes|aria-label=\{notes/);
   });
   it("the page never puts the notes anywhere: only a boolean about the mode crosses to the browser", () => {
     expect(page).toMatch(/const realMode = getEnv\(\)\.INFERENCE_MODE === "real";/);
@@ -56,19 +85,29 @@ describe("the session notes never leave memory", () => {
   });
 });
 
-describe("hidden means Next's route-level hidden page, never the browser tab losing focus", () => {
-  it("the provider lets go of the notes with useResetWhenHidden (a layout-effect cleanup run when <Activity> hides the page)", () => {
-    expect(provider).toMatch(/useResetWhenHidden\(\(\) => setNotes\(""\)\)/);
-    expect(read("lib/ui/reset-when-hidden.ts")).toMatch(/useLayoutEffect\(\(\) => \(\) => latest\.current\(\), \[\]\)/);
+describe("leaving the page keeps the notes (Next's hidden page flushes them; the browser tab changes nothing)", () => {
+  it("the provider sends what is typed when the page is hidden or unmounted, and reads again when it is shown", () => {
+    expect(provider).toMatch(/notes\.start\(\);\s*return \(\) => notes\.hide\(\);/);
+  });
+  it("nothing clears the notes when the page is hidden, left or reloaded", () => {
+    expect(provider).not.toMatch(/useResetWhenHidden|setNotes\(""\)/);
+    expect(box).not.toMatch(/useResetWhenHidden\(\(\) => (?:setNotes|clearNotes)/);
   });
   it("no listener or check for the tab's visibility or focus exists in the notes code, so switching tabs keeps them", () => {
     for (const file of NOTES_FILES) {
       expect(read(file), file).not.toMatch(/visibilitychange|visibilityState|document\.hidden|pagehide|pageshow|onBlur|onFocus|focusout|"blur"|'blur'|window\.onblur|addEventListener\(\s*["'](?:blur|focus)/);
     }
   });
-  it("the notes are also let go of when nothing is left to generate, and by Clear notes", () => {
-    expect(provider).toMatch(/if \(!anyOffer && notes !== ""\) setNotes\(""\)/);
-    expect(box).toMatch(/onClick=\{clearNotes\}/);
+  it("the notes are dropped locally only when the report is finalized (the database deleted them), and by a confirmed Clear notes", () => {
+    expect(provider).toMatch(/if \(realMode && finalized\) notes\.discard\(\)/);
+    expect(box).toMatch(/onClick=\{\(\) => setConfirming\(true\)\}/);
+    expect(box).toMatch(/onOther=\{\(\) => void clear\(\)\}/);
+    expect(box).not.toMatch(/window\.confirm|[^.\w]confirm\(/);
+  });
+  it("the one leave warning exists only while typed text is not stored, and stays out of the unsaved-changes store", () => {
+    expect(provider.match(/beforeunload/g)).toHaveLength(2); // add and remove
+    expect(provider).toMatch(/const unsaved = notesActive && notes\.hasUnsavedText\(\);\s*useEffect\(\(\) => \{\s*if \(!unsaved\) return;/);
+    expect(provider).not.toMatch(/unsavedStore|useRegisterUnsaved|unsaved-store/);
   });
 });
 
@@ -78,8 +117,10 @@ describe("who sees the controls", () => {
     expect((page.match(/<GenerationProvider/g) ?? []).length).toBe(1);
     expect(page).toMatch(/generateOffer\(\{ canWrite,/);
   });
-  it("the box shows only in real mode and only when something can be generated", () => {
-    expect(page).toMatch(/\{realMode && anyOffer \? <GenerateNotesBox \/> : null\}/);
+  it("the box shows only in real mode, only to a person who can write, and only when something can be generated; on a finalized report it is the read-only one", () => {
+    expect(page).toMatch(/\{realMode && canWrite && anyOffer \? <GenerateNotesBox \/> : null\}/);
+    expect(page).toMatch(/\{realMode && canWrite && report\.status === "finalized" \? <GenerateNotesBox finalized \/> : null\}/);
+    expect(page).toMatch(/finalized=\{report\.status === "finalized"\}/);
   });
   it("a section shows the button only while it is editable and an offer exists", () => {
     expect(editor).toMatch(/\{editable && offer \? <GenerateSectionButton/);

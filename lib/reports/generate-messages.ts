@@ -65,7 +65,8 @@ export function modelTextMarker(realMode: boolean): string {
 export const NOTES_HEADING = "Session notes";
 export const NOTES_HELP =
   "Type or paste your session notes. They go to the practice's own model when you press Generate or Regenerate on a section.";
-export const NOTES_NOT_SAVED = "Not saved. Cleared when you leave or reload this page.";
+// Placeholder wording (Sam, 2026-12-02), to be reworded by the practice owner.
+export const NOTES_FINALIZED_NOTE = "Notes are removed when a report is finalized.";
 export const NOTES_CLEAR_BUTTON = "Clear notes";
 export const NOTES_NEEDED = "Add your session notes above first.";
 

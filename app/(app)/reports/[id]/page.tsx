@@ -41,7 +41,9 @@ async function ReportDetail({ params }: { params: Promise<{ id: string }> }) {
   const anyOffer = offers.some((o) => o !== null);
   const body = (
     <>
-      {realMode && anyOffer ? <GenerateNotesBox /> : null}
+      {/* Real mode: the stored session notes. Editable while something can be generated; on a finalized report read-only and empty (the server keeps none). An admin never gets it. */}
+      {realMode && canWrite && anyOffer ? <GenerateNotesBox /> : null}
+      {realMode && canWrite && report.status === "finalized" ? <GenerateNotesBox finalized /> : null}
       {report.sections.map((s, i) => (
         <SectionEditor
           key={s.id}
@@ -84,7 +86,7 @@ async function ReportDetail({ params }: { params: Promise<{ id: string }> }) {
       </GuardedLink>
       {/* The notes and the "a run is in flight" state exist only for a person who can write: an admin's page has no provider and no controls. */}
       {canWrite ? (
-        <GenerationProvider realMode={realMode} anyOffer={anyOffer}>
+        <GenerationProvider key={report.id} reportId={report.id} realMode={realMode} finalized={report.status === "finalized"}>
           {body}
         </GenerationProvider>
       ) : (

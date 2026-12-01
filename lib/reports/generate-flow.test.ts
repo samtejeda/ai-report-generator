@@ -7,17 +7,17 @@ const entry = (key: string, position: number) => ({ key, title: `Section ${key}`
 describe("one press is one run, and confirmations are never default", () => {
   it("a new run holds no confirmation, and the body then carries neither flag", () => {
     expect(newRun()).toEqual({ replaceEdited: false, confirm: false });
-    expect(buildGenerateBody({ realMode: true, notes: "n", baseVersion: 2, run: newRun() })).toEqual({ baseVersion: 2, notes: "n" });
-    expect(buildGenerateBody({ realMode: false, notes: "n", baseVersion: 0, run: newRun() })).toEqual({ baseVersion: 0 });
+    expect(buildGenerateBody({ realMode: true, baseVersion: 2, run: newRun() })).toEqual({ baseVersion: 2 });
+    expect(buildGenerateBody({ realMode: false, baseVersion: 0, run: newRun() })).toEqual({ baseVersion: 0 });
   });
 
   it("replaceEdited and confirm are separate: each only from its own choice, neither stands for the other", () => {
     const replaced = withReplaceConfirmed(newRun());
-    expect(buildGenerateBody({ realMode: true, notes: "n", baseVersion: 1, run: replaced })).toEqual({ baseVersion: 1, notes: "n", replaceEdited: true });
+    expect(buildGenerateBody({ realMode: true, baseVersion: 1, run: replaced })).toEqual({ baseVersion: 1, replaceEdited: true });
     const thin = withThinConfirmed(newRun());
-    expect(buildGenerateBody({ realMode: true, notes: "n", baseVersion: 1, run: thin })).toEqual({ baseVersion: 1, notes: "n", confirm: true });
+    expect(buildGenerateBody({ realMode: true, baseVersion: 1, run: thin })).toEqual({ baseVersion: 1, confirm: true });
     const both = withThinConfirmed(replaced);
-    expect(buildGenerateBody({ realMode: true, notes: "n", baseVersion: 1, run: both })).toEqual({ baseVersion: 1, notes: "n", replaceEdited: true, confirm: true });
+    expect(buildGenerateBody({ realMode: true, baseVersion: 1, run: both })).toEqual({ baseVersion: 1, replaceEdited: true, confirm: true });
   });
 
   it("choosing never changes the earlier run (a run is a value), so the next press starts clean", () => {
@@ -27,15 +27,22 @@ describe("one press is one run, and confirmations are never default", () => {
     expect(first).toEqual({ replaceEdited: false, confirm: false });
   });
 
-  it("the stub body never carries notes or confirm (its strict body refuses them), but can carry replaceEdited", () => {
-    const body = buildGenerateBody({ realMode: false, notes: "SECRET", baseVersion: 1, run: withThinConfirmed(withReplaceConfirmed(newRun())) });
+  it("the stub body never carries confirm (its strict body refuses it), but can carry replaceEdited", () => {
+    const body = buildGenerateBody({ realMode: false, baseVersion: 1, run: withThinConfirmed(withReplaceConfirmed(newRun())) });
     expect(body).toEqual({ baseVersion: 1, replaceEdited: true });
-    expect(JSON.stringify(body)).not.toContain("SECRET");
+  });
+
+  it("no body, in either mode and with any confirmation, carries the session notes: the server reads the stored ones", () => {
+    for (const realMode of [true, false]) {
+      for (const run of [newRun(), withReplaceConfirmed(newRun()), withThinConfirmed(newRun()), withThinConfirmed(withReplaceConfirmed(newRun()))]) {
+        expect(Object.keys(buildGenerateBody({ realMode, baseVersion: 3, run }))).not.toContain("notes");
+      }
+    }
   });
 
   it("false is never sent: a flag is either true or absent", () => {
     for (const run of [newRun(), withReplaceConfirmed(newRun()), withThinConfirmed(newRun())]) {
-      expect(JSON.stringify(buildGenerateBody({ realMode: true, notes: "n", baseVersion: 0, run }))).not.toContain("false");
+      expect(JSON.stringify(buildGenerateBody({ realMode: true, baseVersion: 0, run }))).not.toContain("false");
     }
   });
 });

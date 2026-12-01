@@ -48,6 +48,8 @@ export type NotesView = {
   clearing: boolean;
   /** The last Clear notes failed (the text is still saved). */
   clearFailed: boolean;
+  /** The server holds notes for this report (so Clear notes has something to remove). */
+  hasStored: boolean;
 };
 
 export type LoadResult = { ok: true; content: string } | { ok: false; permanent: boolean };
@@ -198,7 +200,7 @@ export class NotesAutosave {
   // ---- inside ----
 
   private makeView(): NotesView {
-    return { text: this.text, loaded: this.loaded, status: this.status, clearing: this.clearing, clearFailed: this.clearFailed };
+    return { text: this.text, loaded: this.loaded, status: this.status, clearing: this.clearing, clearFailed: this.clearFailed, hasStored: this.stored !== null };
   }
 
   private emit(): void {
