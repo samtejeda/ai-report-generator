@@ -20,10 +20,11 @@ const params = z.object({ id: z.uuid(), sectionId: z.uuid() });
 const stubBody = z.strictObject({ baseVersion: baseVersionSchema.optional(), replaceEdited: z.boolean().optional() });
 // The stub's body is two small fields; anything longer is refused before it is parsed.
 const MAX_STUB_BODY_CHARS = 128;
-// Real mode: the psychologist's session notes travel in the request (never stored) and, when the first call
-// answered `needs_confirmation` for thin notes, the same call is made again with `confirm: true`.
+// Real mode: the psychologist's session notes travel in the request or, when `notes` is left out, are read from
+// the report's stored notes (PUT /api/reports/{id}/notes; the body wins when both are sent). Neither is a 400. When
+// the first call answered `needs_confirmation` for thin notes, the same call is made again with `confirm: true`.
 const realBody = stubBody.extend({
-  notes: z.string().max(MAX_NOTES_CHARS).refine((n) => n.trim().length > 0),
+  notes: z.string().max(MAX_NOTES_CHARS).refine((n) => n.trim().length > 0).optional(),
   confirm: z.boolean().optional(),
 });
 // Notes may hold multi-byte characters and JSON escapes; this bounds the raw body before it is parsed.
@@ -74,6 +75,8 @@ export const POST = guardedRoute<{ id: string; sectionId: string }>({
           return jsonError("conflict");
         case "not_configured":
           return jsonError("inference_not_configured");
+        case "notes_missing":
+          return jsonError("validation_failed");
         case "rate_limited":
           return jsonError("rate_limited", { retryAfterSeconds: outcome.retryAfterSeconds });
         case "failed":

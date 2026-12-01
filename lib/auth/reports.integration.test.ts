@@ -789,17 +789,17 @@ describe.skipIf(!ENABLED)("report shell through the real stack", () => {
     it("the owner and an assigned associate save, read, replace and delete; the answers to a write carry no text", async () => {
       const r = await mkReport(orgA, c1.id, ownerA);
       const first = await saveReportNotes(OWNER_A(), { reportId: r.reportId, content: "Synthetic first notes." });
-      expect(first).toMatchObject({ ok: true, notes: { length: 22, hasExtraction: false } });
+      expect(first).toMatchObject({ ok: true, created: true, notes: { length: 22, hasExtraction: false } });
       expect(Object.keys((first as { notes: object }).notes).sort()).toEqual(["hasExtraction", "length", "updatedAt"]);
       const read = await readReportNotes(ASSOC_A(), r.reportId);
       expect(read).toMatchObject({ ok: true, notes: { content: "Synthetic first notes.", extraction: null } });
-      expect(await saveReportNotes(ASSOC_A(), { reportId: r.reportId, content: "Synthetic second notes." })).toMatchObject({ ok: true });
+      expect(await saveReportNotes(ASSOC_A(), { reportId: r.reportId, content: "Synthetic second notes." })).toMatchObject({ ok: true, created: false });
       const rows = await noteRows(r.reportId);
       expect(rows).toHaveLength(1);
       expect(rows[0].content).toBe("Synthetic second notes.");
       expect(rows[0].createdByUserId).toBe(ownerA.userId); // the first writer; later saves replace the text only
-      expect(await deleteReportNotes(ASSOC_A(), r.reportId)).toEqual({ ok: true, deleted: true });
-      expect(await deleteReportNotes(ASSOC_A(), r.reportId)).toEqual({ ok: true, deleted: false });
+      expect(await deleteReportNotes(ASSOC_A(), r.reportId)).toEqual({ ok: true, deleted: true, length: 23 });
+      expect(await deleteReportNotes(ASSOC_A(), r.reportId)).toEqual({ ok: true, deleted: false, length: 0 });
       expect(await readReportNotes(OWNER_A(), r.reportId)).toEqual({ ok: true, notes: null });
     });
 
