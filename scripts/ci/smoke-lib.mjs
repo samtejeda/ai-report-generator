@@ -224,19 +224,20 @@ export function buildManifest(ctx) {
       id: "a1", group: "write", method: "POST", path: SIGN_IN_PATH, headers: { ...json, ...post(hops.wrongPassword) },
       body: signInBody, expect: { status: 401 }, note: "wrong password for a made-up address",
     },
-    // (b) sign-out with no session
-    { id: "b1", group: "write", method: "POST", path: SIGN_OUT_PATH, headers: post(hops.signOut), expect: { status: [200, 400, 401] }, note: "no session, no body" },
+    // (b) sign-out with no session. Pinned to what the first real run answered (2026-12-01, next start and next dev alike):
+  // no body 200, JSON content type with an empty body 400, {} 200, junk 400. Exact on purpose: a change is noticed.
+    { id: "b1", group: "write", method: "POST", path: SIGN_OUT_PATH, headers: post(hops.signOut), expect: { status: 200 }, note: "no session, no body" },
     {
       id: "b2", group: "write", method: "POST", path: SIGN_OUT_PATH, headers: { ...json, ...post(hops.signOut) },
-      expect: { status: [200, 400, 401] }, note: "no session, JSON content type, empty body",
+      expect: { status: 400 }, note: "no session, JSON content type, empty body",
     },
     {
       id: "b3", group: "write", method: "POST", path: SIGN_OUT_PATH, headers: { ...json, ...post(hops.signOut) },
-      body: "{}", expect: { status: [200, 400, 401] }, note: "no session, {}",
+      body: "{}", expect: { status: 200 }, note: "no session, {}",
     },
     {
       id: "b4", group: "write", method: "POST", path: SIGN_OUT_PATH, headers: { ...json, ...post(hops.signOut) },
-      body: JUNK_BODY, expect: { status: [200, 400, 401] }, note: "no session, junk body",
+      body: JUNK_BODY, expect: { status: 400 }, note: "no session, junk body",
     },
     // (b2) the origin check and the allow-list
     {

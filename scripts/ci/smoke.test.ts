@@ -223,7 +223,15 @@ function fakeApp(opts: { key?: "last" | "first" | "none"; status?: (path: string
     if (url.pathname === "/api/clients") return new Response("{}", { status: 401 });
     if (url.pathname === "/account") return new Response(null, { status: 307, headers: { location: `${ORIGIN}/login` } });
     if (url.pathname === "/api/auth/sign-up/email" || url.pathname === "/api/auth/get-session") return new Response("{}", { status: 404 });
-    if (url.pathname === "/api/auth/sign-out") return new Response("{}", { status: 200 });
+    if (url.pathname === "/api/auth/sign-out") {
+      if (!(headers.get("content-type") ?? "").includes("json")) return new Response("{}", { status: 200 });
+      try {
+        JSON.parse(String(init?.body ?? ""));
+        return new Response("{}", { status: 200 });
+      } catch {
+        return new Response("{}", { status: 400 });
+      }
+    }
     if (url.pathname === "/api/auth/sign-in/email") {
       if (headers.get("origin") !== ORIGIN) return new Response("{}", { status: 403 });
       const raw = headers.get("x-forwarded-for") ?? "";
@@ -264,9 +272,14 @@ describe("runSmoke with a fake fetch", () => {
     expect(r.exitCode).toBe(1);
     expect(r.problems).toContain("check_failed: b1 (server_error)");
   });
-  it("a 4xx answer passes where a clean refusal is expected", async () => {
-    const r = await run({ fetchImpl: fakeApp({ status: (p) => (p === "/api/auth/sign-out" ? 400 : undefined) }).fetchImpl });
-    expect(r.exitCode).toBe(0);
+  it("a pinned answer that changes is noticed, even to another clean 4xx", async () => {
+    const r = await run({ fetchImpl: fakeApp({ status: (p) => (p === "/api/auth/sign-out" ? 401 : undefined) }).fetchImpl });
+    expect(r.exitCode).toBe(1);
+    expect(r.problems).toContain("check_failed: b1 (unexpected_status)");
+  });
+  it("pins the sign-out answers the first real run saw", () => {
+    const pinned = Object.fromEntries(manifest().filter((c) => c.id.startsWith("b")).map((c) => [c.id, c.expect.status]));
+    expect(pinned).toEqual({ b1: 200, b2: 400, b3: 200, b4: 400 });
   });
   it("fails when the server stops answering partway (fewer checks than listed)", async () => {
     let seen = 0;
