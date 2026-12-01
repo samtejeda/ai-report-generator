@@ -6,7 +6,7 @@ const envMock = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/env", () => ({ getEnv: () => envMock.value }));
 
-import { runInference, runPipeline, type PipelineInput } from "./inference";
+import { extractionCacheKey, runInference, runPipeline, type PipelineInput } from "./inference";
 import { parseMethodologyContent } from "./pipeline/methodology";
 import { MODELS } from "./models";
 
@@ -285,5 +285,71 @@ describe("the stub path is unchanged", () => {
     await runInference({ mode: "stub", fetch: transport });
     expect(calls[0].body.messages.map((m) => m.role)).toEqual(["user"]);
     expect(calls[0].body.messages[0].content).toBe("Reply with the single word: ready");
+  });
+});
+
+describe("extraction cache through the public entry", () => {
+  const cached = { observations: ["SYNTHETIC CACHED OBSERVATION"], test_scores: [], quotes: [], family_context: [] };
+
+  it("a valid cachedExtraction means no extract request reaches the transport (2 calls, not 3)", async () => {
+    const { calls, transport } = scriptedFetch([JSON.stringify(answers[0]), JSON.stringify(answers[2])]);
+    const result = await runPipeline(ORG, input, { fetch: transport, loadMethodology, cachedExtraction: cached });
+    expect(calls).toHaveLength(2);
+    expect(calls.map((c) => c.body.model)).toEqual([MODELS.filter, MODELS.worker]);
+    expect(result.extractCached).toBe(true);
+    expect(result.passes.map((p) => p.pass)).toEqual(["filter", "generate"]);
+    expect(calls[1].body.messages[1].content).toContain("SYNTHETIC CACHED OBSERVATION");
+  });
+
+  it("onExtracted gets the fresh validated value once through the public entry", async () => {
+    const { transport } = scriptedFetch(answers.map((a) => JSON.stringify(a)));
+    const seen: unknown[] = [];
+    const result = await runPipeline(ORG, input, { fetch: transport, loadMethodology, onExtracted: async (e) => void seen.push(e) });
+    expect(seen).toEqual([answers[1]]);
+    expect(result.extractCached).toBe(false);
+  });
+});
+
+describe("extractionCacheKey", () => {
+  const notes = "SYNTHETIC NOTES: a made-up sentence.";
+
+  it("is 64 lowercase hex characters and stable for identical inputs", () => {
+    const key = extractionCacheKey(notes);
+    expect(key).toMatch(/^[0-9a-f]{64}$/);
+    expect(extractionCacheKey(notes)).toBe(key);
+    expect(extractionCacheKey(notes, {})).toBe(key);
+    expect(extractionCacheKey(notes, { worker: MODELS.worker })).toBe(key);
+  });
+
+  it("changes with the notes, down to one character", () => {
+    expect(extractionCacheKey(notes + " ")).not.toBe(extractionCacheKey(notes));
+    expect(extractionCacheKey(notes.replace("a", "b"))).not.toBe(extractionCacheKey(notes));
+  });
+
+  it("changes with the worker model, and not with the filter or other roles", () => {
+    const base = extractionCacheKey(notes);
+    expect(extractionCacheKey(notes, { worker: "tenant-worker:8b" })).not.toBe(base);
+    expect(extractionCacheKey(notes, { filter: "tenant-filter:4b", heavy: "x:1", stub: "y:1" })).toBe(base);
+  });
+
+  it("changes with the extract prompt version", async () => {
+    const base = extractionCacheKey(notes);
+    vi.resetModules();
+    vi.doMock("./pipeline/prompts", async (importOriginal) => ({ ...(await importOriginal<typeof import("./pipeline/prompts")>()), EXTRACT_PROMPT_VERSION: "extract-vTEST" }));
+    const other = await import("./inference");
+    expect(other.extractionCacheKey(notes)).not.toBe(base);
+    vi.doUnmock("./pipeline/prompts");
+    vi.resetModules();
+  });
+
+  it("cannot collide by moving text across the parts (length-prefixed)", () => {
+    // Without a length prefix these two would hash the same bytes: the notes swallow the version text.
+    expect(extractionCacheKey("a", { worker: "bc:1" })).not.toBe(extractionCacheKey("ab", { worker: "c:1" }));
+    expect(extractionCacheKey("a1:b")).not.toBe(extractionCacheKey("a"));
+  });
+
+  it("refuses an invalid model override, as the pipeline does, and holds no notes text", () => {
+    expect(() => extractionCacheKey(notes, { worker: "bad model" })).toThrow();
+    expect(extractionCacheKey(notes)).not.toContain("SYNTHETIC");
   });
 });
