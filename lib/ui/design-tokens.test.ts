@@ -117,8 +117,6 @@ const NOT_YET_RESTYLED = [
   "components/admin/invitation-row.tsx",
   "components/admin/user-row.tsx",
   "components/auth/accept-invitation-form.tsx",
-  "components/auth/backup-codes.tsx",
-  "components/auth/change-password-form.tsx",
   "components/auth/forgot-password-form.tsx",
   "components/auth/login-form.tsx",
   "components/auth/mfa-setup.tsx",
