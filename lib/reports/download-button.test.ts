@@ -29,13 +29,14 @@ describe("the Word download button", () => {
     expect(button).toMatch(/linkRef\.current\?\.click\(\)/);
   });
   it("the dialog has Go back and save as the default (focus and Esc) and Download anyway as the second choice", () => {
-    expect(dialog).toMatch(/goBackRef\.current\?\.focus\(\)/);
-    expect(dialog).toMatch(/onCancel=\{\(event\) => \{\s*event\.preventDefault\(\);\s*goBack\(\);/);
+    expect(dialog).toMatch(/initialFocus=\{goBackRef\}/);
+    expect(dialog).toMatch(/onDismiss=\{goBack\}/);
     expect(dialog.indexOf("{GO_BACK_BUTTON}")).toBeGreaterThan(0);
     expect(dialog.indexOf("{GO_BACK_BUTTON}")).toBeLessThan(dialog.indexOf("{DOWNLOAD_ANYWAY_BUTTON}"));
   });
   it("the report page shows it only through canOfferExport (never to an admin)", () => {
     const page = read("app/(app)/reports/[id]/page.tsx");
-    expect(page).toMatch(/canOfferExport\(session\.role\) \? <DownloadButton/);
+    expect(page).toMatch(/const offerExport = canOfferExport\(session\.role\);/);
+    expect(page).toMatch(/\{offerExport \? <DownloadButton/);
   });
 });
