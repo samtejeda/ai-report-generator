@@ -3,6 +3,8 @@
 import Link from "next/link";
 import { useEffect, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
+import { linkClass } from "@/components/ui/link-style";
+import { Note } from "@/components/ui/note";
 import { authClient } from "@/lib/auth/client";
 import { PASSWORD_MIN_LENGTH } from "@/lib/auth/config";
 import { captureWait, tooManyAttemptsMessage } from "@/lib/auth/rate-limit-wait";
@@ -52,9 +54,9 @@ export function ResetPasswordForm({ token }: { token: string | null }) {
 
   if (done) {
     return (
-      <div className="flex flex-col gap-3 text-sm">
+      <div className="flex flex-col gap-4">
         <p>Your password was changed and every other session was signed out.</p>
-        <Link href="/login" className="underline">
+        <Link href="/login" className={linkClass}>
           Sign in
         </Link>
       </div>
@@ -63,9 +65,9 @@ export function ResetPasswordForm({ token }: { token: string | null }) {
 
   if (invalidLink) {
     return (
-      <div className="flex flex-col gap-3 text-sm">
+      <div className="flex flex-col gap-4">
         <p>This reset link is invalid or has expired. Links work once and last 60 minutes.</p>
-        <Link href="/forgot-password" className="underline">
+        <Link href="/forgot-password" className={linkClass}>
           Request a new link
         </Link>
       </div>
@@ -73,13 +75,13 @@ export function ResetPasswordForm({ token }: { token: string | null }) {
   }
 
   return (
-    <form ref={resetFormWhenHidden} onSubmit={onSubmit} className="flex flex-col gap-3">
+    <form ref={resetFormWhenHidden} onSubmit={onSubmit} className="flex flex-col gap-4">
       <PasswordField label="New password" name="password" autoComplete="new-password" minLength={PASSWORD_MIN_LENGTH} />
       <PasswordField label="Confirm new password" name="confirm" autoComplete="new-password" minLength={PASSWORD_MIN_LENGTH} />
       {message ? (
-        <p role="alert" className="text-sm text-red-700">
+        <Note tone="danger" role="alert">
           {message}
-        </p>
+        </Note>
       ) : null}
       <Button type="submit" disabled={pending || !token}>
         {pending ? "Saving…" : "Change password"}
