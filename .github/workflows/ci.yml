@@ -136,7 +136,8 @@ jobs:
   # whose owner login is shared by every branch in it). EVERY RUN GETS ITS OWN DATABASE: a short-lived Neon
   # branch `ci-run-<run id>-<attempt>` of that project (scripts/ci/neon-branch.mjs), created after `npm ci`,
   # deleted at the end of the run by a step that always runs (also when the run fails or is cancelled), with a
-  # 3 hour expiry set by Neon as a backstop and an hourly sweep (.github/workflows/ci-neon-sweep.yml) for
+  # 3 hour `expires_at` (Neon's API reference lists it as Early Access: not confirmed to be honoured here) and
+  # an hourly sweep (.github/workflows/ci-neon-sweep.yml, the dependable backstop) for
   # anything that still leaked. Runs of different PRs therefore proceed in parallel; a new push to the same
   # PR cancels its older run (and that run's cleanup deletes its branch).
   # The branch is a copy of the project's default branch, so the reset script still runs first (scripts/ci/
@@ -316,8 +317,8 @@ jobs:
         run: npx vitest run lib/auth/invitations.integration.test.ts
 
       # ALWAYS runs: after a pass, a failure and a cancel (a cancelled job still gets its `always()` steps).
-      # Deletes this run's branch by name; a failure here is a warning, never a red job: the branch expires by
-      # itself after 3 hours and the hourly sweep deletes any `ci-run-*` branch older than 4 hours.
+      # Deletes this run's branch by name; a failure here is a warning, never a red job: the hourly
+      # sweep deletes any `ci-run-*` branch older than 4 hours (and Neon's expiry may do it sooner).
       - name: Delete this run's database branch
         if: ${{ always() }}
         env:

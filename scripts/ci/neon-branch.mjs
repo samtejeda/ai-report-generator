@@ -16,8 +16,9 @@
 // Safety, independent of the reset script's own host check (which still runs and is unchanged):
 //   - a branch is deleted only if its name starts with `ci-run-`, it has a parent, and it is not the default,
 //     primary or protected branch (the root branch can never match);
-//   - the connection URL used by the suites is the one Neon returned for THE branch just created, from that
-//     branch's own endpoint (endpoint.branch_id must equal the branch id), and never a pooled host;
+//   - the connection URL used by the suites comes from `GET /connection_uri` for THE branch just created
+//     (`pooled=false`), and its host must be exactly the host of the compute endpoint the create call returned for
+//     that branch (and never a pooled host);
 //   - every message is fixed text. API error bodies are never printed, only the HTTP status. Every secret value is
 //     masked with `::add-mask::` before it is written anywhere.
 import fs from "node:fs";
@@ -25,7 +26,11 @@ import { pathToFileURL } from "node:url";
 
 export const API_BASE = "https://console.neon.tech/api/v2";
 export const NAME_PREFIX = "ci-run-";
-/** Neon deletes the branch itself after this long, even if no step ever runs (a killed runner). */
+/**
+ * Sent as `expires_at` on every branch. Neon's API reference lists the field as Early Access only while its
+ * branch expiration guide describes it as generally available, and whether it is honoured on this account is NOT
+ * confirmed: the hourly sweep (and the delete step) are the dependable cleanup, this is a bonus.
+ */
 export const TTL_SECONDS = 3 * 60 * 60;
 /** The sweep deletes only branches older than this: far above the 40 minute job limit, so never a live run. */
 export const SWEEP_MAX_AGE_SECONDS = 4 * 60 * 60;
@@ -102,7 +107,7 @@ function makeApi(io, key, project) {
           body = null;
         }
         last = { status: res.status, body };
-        if (res.status !== 429 && res.status < 500) return last;
+        if (res.status !== 429 && res.status !== 423 && res.status < 500) return last;
       } catch {
         last = { status: 0, body: null };
       }
@@ -124,22 +129,47 @@ function maskAll(log, secrets) {
 }
 
 /**
- * The direct (never pooled) URL of the new branch, normalised to `sslmode=require` only. Throws Fail on anything
- * that is not clearly this branch's own endpoint.
- * @param {any} created the create response
- * @param {string} name
+ * What the create response (documented: `branch`, `endpoints`, `operations`, `roles`, `databases`) must show: the
+ * branch that was asked for, a child CI branch, and a read-write endpoint that belongs to it.
+ * @param {any} created @param {string} name
  */
-export function connectionFromCreateResponse(created, name) {
+export function checkCreated(created, name) {
   const branch = created?.branch;
   if (!branch || branch.name !== name || typeof branch.id !== "string" || !BRANCH_ID.test(branch.id)) {
     throw new Fail("the branch Neon returned is not the one that was asked for");
   }
   if (!isDeletableCiBranch(branch)) throw new Fail("the new branch is not a child CI branch (default, protected or no parent)");
-  const endpoints = Array.isArray(created.endpoints) ? created.endpoints : [];
-  const endpoint = endpoints[0];
-  if (!endpoint || typeof endpoint.host !== "string") throw new Fail("Neon returned no compute endpoint for the new branch");
+  const endpoint = Array.isArray(created.endpoints) ? created.endpoints[0] : undefined;
+  if (!endpoint || typeof endpoint.host !== "string" || endpoint.host === "") throw new Fail("Neon returned no compute endpoint for the new branch");
   if (endpoint.branch_id !== undefined && endpoint.branch_id !== branch.id) throw new Fail("the endpoint does not belong to the new branch");
-  const uri = created.connection_uris?.[0]?.connection_uri;
+  if (endpoint.host.toLowerCase().includes("-pooler")) throw new Fail("the new branch's endpoint host is a pooled host");
+  return { branchId: branch.id, endpointHost: endpoint.host.toLowerCase(), endpointId: typeof endpoint.id === "string" ? endpoint.id : "" };
+}
+
+/**
+ * Which database and which login role to connect with. Databases come from the create response, or from
+ * `GET /branches/{id}/databases` when it has none; the role is that database's owner and must exist on the branch
+ * with password authentication. Several databases: only the one named `neondb`; otherwise refuse.
+ * @param {any} databases @param {any} roles
+ */
+export function pickDatabaseAndRole(databases, roles) {
+  const dbs = (Array.isArray(databases) ? databases : []).filter((/** @type {any} */ d) => typeof d?.name === "string" && typeof d?.owner_name === "string");
+  if (dbs.length === 0) throw new Fail("the new branch lists no database");
+  const db = dbs.length === 1 ? dbs[0] : dbs.find((/** @type {any} */ d) => d.name === "neondb");
+  if (!db) throw new Fail("the new branch has several databases and none is named neondb");
+  const role = (Array.isArray(roles) ? roles : []).find((/** @type {any} */ r) => r?.name === db.owner_name);
+  if (!role) throw new Fail("the owner role of the database is not listed on the new branch");
+  if (role.authentication_method !== undefined && role.authentication_method !== "password") throw new Fail("the owner role of the database does not use password authentication");
+  return { database: db.name, role: db.owner_name };
+}
+
+/**
+ * The direct URL from `GET /connection_uri` (documented response: `{ uri }`), normalised to `sslmode=require` only.
+ * Its host must be exactly the branch's own endpoint host and never pooled.
+ * @param {any} body @param {string} endpointHost
+ */
+export function connectionFromUri(body, endpointHost) {
+  const uri = body?.uri;
   if (typeof uri !== "string") throw new Fail("Neon returned no connection URI for the new branch");
   let url;
   try {
@@ -150,10 +180,10 @@ export function connectionFromCreateResponse(created, name) {
   if (url.protocol !== "postgresql:" && url.protocol !== "postgres:") throw new Fail("the connection URI Neon returned is not a postgres URL");
   const host = url.hostname.toLowerCase();
   if (host.includes("-pooler")) throw new Fail("the connection URI Neon returned is a pooled host");
-  if (host !== endpoint.host.toLowerCase()) throw new Fail("the connection URI does not point at the new branch's own endpoint");
+  if (host !== endpointHost) throw new Fail("the connection URI does not point at the new branch's own endpoint");
   if (!url.password || !url.username || url.pathname.length < 2) throw new Fail("the connection URI Neon returned is incomplete");
   const clean = `${url.protocol}//${url.username}:${url.password}@${url.host}${url.pathname}?sslmode=require`;
-  return { url: clean, host, password: decodeURIComponent(url.password), branchId: branch.id, endpointId: typeof endpoint.id === "string" ? endpoint.id : "" };
+  return { url: clean, host, password: decodeURIComponent(url.password) };
 }
 
 /**
@@ -184,12 +214,58 @@ export async function createBranch(io) {
     res = await api.call("POST", "/branches", body);
   }
 
-  const conn = connectionFromCreateResponse(res.body, name);
+  const made = checkCreated(res.body, name);
+  // The ids and the key are masked before anything else happens; the branch exists from here on, so any failure
+  // below leaves it to the always() delete step.
+  maskAll(io.log, [made.branchId, made.endpointId, made.endpointHost, project, key]);
+  let databases = res.body.databases;
+  let roles = res.body.roles;
+  if (!Array.isArray(databases) || databases.length === 0) {
+    const r = await api.call("GET", `/branches/${made.branchId}/databases`);
+    if (r.status !== 200) throw new Fail(`could not list the databases of the new branch (HTTP ${r.status})`);
+    databases = r.body?.databases;
+  }
+  if (!Array.isArray(roles) || roles.length === 0) {
+    const r = await api.call("GET", `/branches/${made.branchId}/roles`);
+    if (r.status !== 200) throw new Fail(`could not list the roles of the new branch (HTTP ${r.status})`);
+    roles = r.body?.roles;
+  }
+  const pick = pickDatabaseAndRole(databases, roles);
+  const query = new URLSearchParams({ branch_id: made.branchId, database_name: pick.database, role_name: pick.role, pooled: "false" });
+  const uriRes = await api.call("GET", `/connection_uri?${query}`);
+  if (uriRes.status !== 200) throw new Fail(`could not get the connection URI of the new branch (HTTP ${uriRes.status})`);
+  const conn = connectionFromUri(uriRes.body, made.endpointHost);
   // Mask first, write second: nothing below can print a value before it is masked.
-  maskAll(io.log, [conn.url, conn.password, conn.host, conn.branchId, conn.endpointId, project, key]);
+  maskAll(io.log, [conn.url, conn.password, conn.host]);
   io.appendEnv(`CI_DATABASE_URL=${conn.url}\nCI_DATABASE_HOST=${conn.host}\n`);
-  io.log(`Created the database branch ${name} (expires in ${TTL_SECONDS / 3600} hours if nothing deletes it first).`);
+  io.log(`Created the database branch ${name} (an expiry of ${TTL_SECONDS / 3600} hours was requested).`);
   return { name };
+}
+
+/**
+ * Branches whose name contains `search` (documented query parameter, partial match), all pages. The list is
+ * paginated (`limit`, `cursor`, `pagination.next`), so a single call is not enough once a project has many.
+ * Returns null when a page cannot be read.
+ * @param {{ call: (m: string, p: string, j?: unknown) => Promise<{ status: number, body: any }> }} api
+ * @param {string} search
+ * @returns {Promise<any[] | null>}
+ */
+async function listBranches(api, search) {
+  /** @type {any[]} */
+  const all = [];
+  let cursor = "";
+  const seen = new Set();
+  for (let page = 0; page < 20; page++) {
+    const q = new URLSearchParams({ search, limit: "100", ...(cursor ? { cursor } : {}) });
+    const res = await api.call("GET", `/branches?${q}`);
+    if (res.status !== 200 || !Array.isArray(res.body?.branches)) return null;
+    all.push(...res.body.branches);
+    const next = res.body?.pagination?.next;
+    if (res.body.branches.length === 0 || typeof next !== "string" || next === "" || seen.has(next)) return all;
+    seen.add(next);
+    cursor = next;
+  }
+  return all;
 }
 
 /**
@@ -199,12 +275,12 @@ export async function createBranch(io) {
 async function sweepBranches(io) {
   const { key, project } = readApiSettings(io.env);
   const api = makeApi(io, key, project);
-  const list = await api.call("GET", "/branches");
-  if (list.status !== 200 || !Array.isArray(list.body?.branches)) throw new Fail(`could not list the branches (HTTP ${list.status})`);
+  const branches = await listBranches(api, NAME_PREFIX);
+  if (branches === null) throw new Fail("could not list the branches");
   let deleted = 0;
   let skipped = 0;
   let failed = 0;
-  for (const b of list.body.branches) {
+  for (const b of branches) {
     if (typeof b?.name !== "string" || !b.name.startsWith(NAME_PREFIX)) continue;
     const created = Date.parse(b.created_at ?? "");
     const old = Number.isFinite(created) && io.now() - created > SWEEP_MAX_AGE_SECONDS * 1000;
@@ -235,12 +311,12 @@ export async function deleteBranch(io) {
   const { key, project } = readApiSettings(io.env);
   const name = branchName(io.env, io.env.NEON_BRANCH_SUFFIX);
   const api = makeApi(io, key, project);
-  const list = await api.call("GET", "/branches");
-  if (list.status !== 200 || !Array.isArray(list.body?.branches)) {
-    io.log(`::warning::Could not list the branches to delete ${name} (HTTP ${list.status}); its expiry time and the hourly sweep will remove it.`);
+  const branches = await listBranches(api, name);
+  if (branches === null) {
+    io.log(`::warning::Could not list the branches to delete ${name}; the hourly sweep will remove it.`);
     return 0;
   }
-  const matches = list.body.branches.filter((/** @type {any} */ b) => b?.name === name);
+  const matches = branches.filter((/** @type {any} */ b) => b?.name === name);
   if (matches.length === 0) {
     io.log(`The database branch ${name} does not exist (nothing to delete).`);
     return 0;
@@ -252,7 +328,7 @@ export async function deleteBranch(io) {
     }
     const del = await api.call("DELETE", `/branches/${b.id}`);
     if (del.status === 200 || del.status === 202 || del.status === 404) io.log(`Deleted the database branch ${name}.`);
-    else io.log(`::warning::Could not delete the database branch ${name} (HTTP ${del.status}); its expiry time and the hourly sweep will remove it.`);
+    else io.log(`::warning::Could not delete the database branch ${name} (HTTP ${del.status}); the hourly sweep (and Neon's expiry, if honoured) will remove it.`);
   }
   return 0;
 }

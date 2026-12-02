@@ -1,7 +1,8 @@
 name: CI database sweep
 
 # Backstop for the per-run database branches (scripts/ci/neon-branch.mjs): every CI run deletes its own Neon
-# branch at the end and Neon itself expires it after 3 hours; this hourly job deletes any `ci-run-*` CHILD
+# branch at the end (an `expires_at` 3 hours ahead is also sent; whether Neon honours it on this account is not
+# confirmed); this hourly job is the dependable backstop and deletes any `ci-run-*` CHILD
 # branch older than 4 hours that still exists (a killed runner, a failed delete). It never touches the default
 # branch, a protected branch, or a branch whose name does not start with `ci-run-`; the log prints counts only.
 # Holds the Neon API secrets (a project-scoped key for the CI project) and checks out the repository, nothing

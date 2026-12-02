@@ -3,8 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
-  Fail, NAME_PREFIX, SWEEP_MAX_AGE_SECONDS, TTL_SECONDS, branchName, connectionFromCreateResponse, createBranch, deleteBranch,
-  isDeletableCiBranch, main, readApiSettings, sweep, waitForDatabase,
+  Fail, NAME_PREFIX, SWEEP_MAX_AGE_SECONDS, TTL_SECONDS, branchName, createBranch, deleteBranch,
+  isDeletableCiBranch, main, readApiSettings, sweep, waitForDatabase, checkCreated, connectionFromUri, pickDatabaseAndRole,
 } from "./neon-branch.mjs";
 
 // A fake Neon API in memory: no network, no real key. The strings below are made up.
@@ -17,12 +17,19 @@ const ENV = { NEON_API_KEY: KEY, NEON_PROJECT_ID: PROJECT, GITHUB_RUN_ID: "555",
 type Branch = { id: string; name: string; parent_id?: string; default?: boolean; protected?: boolean; created_at: string; expires_at?: string };
 type Reply = { status: number; body?: unknown };
 type CreateBody = { branch: { name: string; expires_at: string; parent_id?: string }; endpoints: unknown[] };
-type Resp = { branch: { id: string; name: string; parent_id?: string; default?: boolean }; endpoints: { id: string; host: string; branch_id?: string }[]; connection_uris: { connection_uri: string }[] };
+// Shapes below are the ones in Neon's API reference (read 2026-12-02): create branch 201 -> { branch, endpoints,
+// operations, roles, databases } (no connection string); GET /connection_uri -> { uri }; GET /branches -> { branches,
+// pagination: { next } } with query params search, limit, cursor; databases { id, branch_id, name, owner_name };
+// roles { branch_id, name, protected, authentication_method }. The fields of an ENDPOINT object (id, host, branch_id)
+// are not shown on the create page; they are what the first live run returned and what the helper reads.
+type Resp = { branch: { id: string; name: string; parent_id?: string; default?: boolean }; endpoints: { id: string; host: string; branch_id?: string }[]; roles: { branch_id: string; name: string; protected: boolean; authentication_method: string }[]; databases: { id: number; branch_id: string; name: string; owner_name: string }[] };
 
-function fakeNeon(opts: { branches?: Branch[]; createReplies?: Reply[]; deleteStatus?: number; listStatus?: number } = {}) {
+function fakeNeon(opts: { branches?: Branch[]; createReplies?: Reply[]; deleteStatus?: number; listStatus?: number; pageSize?: number; omitRoles?: boolean; omitDatabases?: boolean; connectionStatus?: number; uriHost?: string } = {}) {
   const branches: Branch[] = opts.branches ?? [{ id: "br-root-0001", name: "main", default: true, created_at: "2026-01-01T00:00:00Z" }];
   const calls: { method: string; path: string; auth: string | null; body: CreateBody | undefined }[] = [];
   const createReplies = [...(opts.createReplies ?? [])];
+  const hosts = new Map<string, string>();
+  const listCalls: string[] = [];
   let n = 0;
   const fetchImpl = (async (input: unknown, init: { method?: string; body?: string; headers?: Record<string, string> } = {}) => {
     const url = String(input);
@@ -39,13 +46,44 @@ function fakeNeon(opts: { branches?: Branch[]; createReplies?: Reply[]; deleteSt
       const branch: Branch = { id, name: body.branch.name, parent_id: "br-root-0001", created_at: new Date(NOW).toISOString(), expires_at: body.branch.expires_at };
       branches.push(branch);
       const host = `ep-new-${n}.us-east-2.aws.neon.tech`;
+      hosts.set(id, host);
       return send(201, {
         branch,
         endpoints: [{ id: `ep-new-${n}`, host, branch_id: id }],
-        connection_uris: [{ connection_uri: `postgresql://neondb_owner:${PASSWORD}@${host}/neondb?sslmode=require&channel_binding=require` }],
+        operations: [{ id: "00000000-0000-0000-0000-000000000000", branch_id: id, action: "create_branch", status: "running" }],
+        roles: opts.omitRoles ? [] : [
+          { branch_id: id, name: "authenticator", protected: false, authentication_method: "password" },
+          { branch_id: id, name: "anonymous", protected: false, authentication_method: "no_login" },
+          { branch_id: id, name: "neondb_owner", protected: false, authentication_method: "password" },
+        ],
+        databases: opts.omitDatabases ? [] : [{ id: 1000000, branch_id: id, name: "neondb", owner_name: "neondb_owner" }],
       });
     }
-    if (method === "GET" && p === "/branches") return send(opts.listStatus ?? 200, { branches });
+    const m = /^\/branches\/(br-[a-z0-9-]+)\/(databases|roles)$/.exec(p.split("?")[0]);
+    if (method === "GET" && m) {
+      if (m[2] === "databases") return send(200, { databases: [{ id: 1000000, branch_id: m[1], name: "neondb", owner_name: "neondb_owner" }] });
+      return send(200, { roles: [{ branch_id: m[1], name: "neondb_owner", protected: false, authentication_method: "password" }] });
+    }
+    if (method === "GET" && p.startsWith("/connection_uri?")) {
+      const q = new URLSearchParams(p.split("?")[1]);
+      const host = hosts.get(q.get("branch_id") ?? "");
+      if (opts.connectionStatus && opts.connectionStatus !== 200) return send(opts.connectionStatus, { message: PASSWORD });
+      if (!host || q.get("database_name") !== "neondb" || q.get("role_name") !== "neondb_owner" || q.get("pooled") !== "false") return send(400, {});
+      const uriHost = opts.uriHost ?? host;
+      return send(200, { uri: `postgresql://neondb_owner:${PASSWORD}@${uriHost}/neondb?sslmode=require&channel_binding=require` });
+    }
+    if (method === "GET" && p.startsWith("/branches")) {
+      if (opts.listStatus && opts.listStatus !== 200) return send(opts.listStatus, {});
+      const q = new URLSearchParams(p.split("?")[1] ?? "");
+      const search = q.get("search") ?? "";
+      const limit = Number(q.get("limit") ?? "10");
+      const matching = branches.filter((b) => b.name.includes(search) || b.id.includes(search));
+      const start = q.get("cursor") ? Number(q.get("cursor")) : 0;
+      const page = matching.slice(start, start + (opts.pageSize ?? limit));
+      listCalls.push(p);
+      const more = start + page.length < matching.length;
+      return send(200, { branches: page, annotations: {}, pagination: more ? { next: String(start + page.length) } : {} });
+    }
     if (method === "DELETE" && p.startsWith("/branches/")) {
       const id = p.slice("/branches/".length);
       const status = opts.deleteStatus ?? 200;
@@ -57,7 +95,7 @@ function fakeNeon(opts: { branches?: Branch[]; createReplies?: Reply[]; deleteSt
     }
     return send(500, {});
   }) as unknown as typeof fetch;
-  return { fetchImpl, branches, calls };
+  return { fetchImpl, branches, calls, listCalls };
 }
 
 function ioFor(neon: ReturnType<typeof fakeNeon>, extra: Record<string, string> = {}) {
@@ -203,31 +241,173 @@ describe("create", () => {
   });
 });
 
-describe("connectionFromCreateResponse (its own branch, never pooled)", () => {
+describe("the create response, the database and role pick, and the connection URI (its own branch, never pooled)", () => {
   const good = (): Resp => ({
     branch: { id: "br-new-1", name: "ci-run-1-1", parent_id: "br-root-0001" },
     endpoints: [{ id: "ep-1", host: "ep-a.example.neon.tech", branch_id: "br-new-1" }],
-    connection_uris: [{ connection_uri: `postgresql://u:${PASSWORD}@ep-a.example.neon.tech/neondb` }],
+    roles: [
+      { branch_id: "br-new-1", name: "authenticator", protected: false, authentication_method: "password" },
+      { branch_id: "br-new-1", name: "neondb_owner", protected: false, authentication_method: "password" },
+    ],
+    databases: [{ id: 1, branch_id: "br-new-1", name: "neondb", owner_name: "neondb_owner" }],
   });
-  it("accepts the good response", () => expect(connectionFromCreateResponse(good(), "ci-run-1-1").host).toBe("ep-a.example.neon.tech"));
-  it("refuses: a different branch name, a default branch, a pooled host, a foreign endpoint, a host that is not the endpoint's, no URI", () => {
+  it("accepts the good create response", () => expect(checkCreated(good(), "ci-run-1-1")).toEqual({ branchId: "br-new-1", endpointHost: "ep-a.example.neon.tech", endpointId: "ep-1" }));
+  it("refuses a create response with: another name, a default branch, no parent, a foreign endpoint, a pooled endpoint, no endpoint", () => {
     const cases: [string, (r: Resp) => void][] = [
       ["name", (r) => { r.branch.name = "other"; }],
       ["default", (r) => { r.branch.default = true; }],
       ["no parent", (r) => { delete r.branch.parent_id; }],
-      ["pooled", (r) => { r.connection_uris[0].connection_uri = `postgresql://u:${PASSWORD}@ep-a-pooler.example.neon.tech/neondb`; r.endpoints[0].host = "ep-a-pooler.example.neon.tech"; }],
+      ["pooled endpoint", (r) => { r.endpoints[0].host = "ep-a-pooler.example.neon.tech"; }],
       ["endpoint of another branch", (r) => { r.endpoints[0].branch_id = "br-other-9"; }],
-      ["host differs", (r) => { r.endpoints[0].host = "ep-b.example.neon.tech"; }],
-      ["no uri", (r) => { r.connection_uris = []; }],
+      ["no host", (r) => { r.endpoints[0].host = ""; }],
       ["no endpoint", (r) => { r.endpoints = []; }],
-      ["no password", (r) => { r.connection_uris[0].connection_uri = "postgresql://u@ep-a.example.neon.tech/neondb"; }],
-      ["not postgres", (r) => { r.connection_uris[0].connection_uri = "https://u:p@ep-a.example.neon.tech/neondb"; }],
     ];
     for (const [label, mutate] of cases) {
       const r = good();
       mutate(r);
-      expect(() => connectionFromCreateResponse(r, "ci-run-1-1"), label).toThrow(Fail);
+      expect(() => checkCreated(r, "ci-run-1-1"), label).toThrow(Fail);
     }
+  });
+  it("picks the owner of the only database, or of `neondb` among several, and refuses anything unclear", () => {
+    const g = good();
+    expect(pickDatabaseAndRole(g.databases, g.roles)).toEqual({ database: "neondb", role: "neondb_owner" });
+    const two = [...g.databases, { id: 2, branch_id: "br-new-1", name: "other", owner_name: "authenticator" }];
+    expect(pickDatabaseAndRole(two, g.roles)).toEqual({ database: "neondb", role: "neondb_owner" });
+    expect(() => pickDatabaseAndRole([{ id: 1, branch_id: "b", name: "a", owner_name: "x" }, { id: 2, branch_id: "b", name: "c", owner_name: "x" }], g.roles)).toThrow(/several databases/);
+    expect(() => pickDatabaseAndRole([], g.roles)).toThrow(/lists no database/);
+    expect(() => pickDatabaseAndRole(undefined, g.roles)).toThrow(Fail);
+    expect(() => pickDatabaseAndRole(g.databases, [])).toThrow(/owner role .* not listed/);
+    expect(() => pickDatabaseAndRole(g.databases, [{ branch_id: "b", name: "neondb_owner", protected: false, authentication_method: "no_login" }])).toThrow(/password authentication/);
+  });
+  it("accepts the documented { uri } response when its host is the branch's own endpoint", () => {
+    const r = connectionFromUri({ uri: `postgresql://neondb_owner:${PASSWORD}@ep-a.example.neon.tech/neondb?sslmode=require&channel_binding=require` }, "ep-a.example.neon.tech");
+    expect(r.url).toBe(`postgresql://neondb_owner:${PASSWORD}@ep-a.example.neon.tech/neondb?sslmode=require`);
+    expect(r.password).toBe(PASSWORD);
+  });
+  it("refuses a URI that is missing, pooled, for another host, incomplete, not postgres or not a URL", () => {
+    const host = "ep-a.example.neon.tech";
+    const bad: [string, unknown][] = [
+      ["missing", {}],
+      ["pooled", { uri: `postgresql://u:${PASSWORD}@ep-a-pooler.example.neon.tech/neondb` }],
+      ["another host", { uri: `postgresql://u:${PASSWORD}@ep-b.example.neon.tech/neondb` }],
+      ["no password", { uri: "postgresql://u@ep-a.example.neon.tech/neondb" }],
+      ["no database", { uri: `postgresql://u:${PASSWORD}@ep-a.example.neon.tech` }],
+      ["not postgres", { uri: `https://u:${PASSWORD}@ep-a.example.neon.tech/neondb` }],
+      ["not a url", { uri: "nonsense" }],
+    ];
+    for (const [label, body] of bad) expect(() => connectionFromUri(body, host), label).toThrow(Fail);
+    // Defence in depth: even if the endpoint host handed in were itself pooled, a pooled URI is refused.
+    expect(() => connectionFromUri({ uri: `postgresql://u:${PASSWORD}@ep-a-pooler.example.neon.tech/neondb` }, "ep-a-pooler.example.neon.tech")).toThrow(/pooled host/);
+  });
+});
+
+describe("create, the whole sequence against the documented calls", () => {
+  it("asks for the direct (pooled=false) URI of THIS branch, the database `neondb` and its owner", async () => {
+    const neon = fakeNeon();
+    const { io } = ioFor(neon);
+    await createBranch(io);
+    const uri = neon.calls.find((c) => c.path.startsWith("/connection_uri?"))!;
+    const q = new URLSearchParams(uri.path.split("?")[1]);
+    expect(Object.fromEntries(q)).toEqual({ branch_id: "br-new-1", database_name: "neondb", role_name: "neondb_owner", pooled: "false" });
+    expect(uri.method).toBe("GET");
+    expect(uri.auth).toBe(`Bearer ${KEY}`);
+    expect(neon.calls.some((c) => c.path.endsWith("/databases") || c.path.endsWith("/roles"))).toBe(false); // the create response had them
+  });
+  it("falls back to the list databases and list roles calls when the create response has none", async () => {
+    const rich = fakeNeon({ omitRoles: true, omitDatabases: true });
+    const { io, envFile } = ioFor(rich);
+    await createBranch(io);
+    expect(rich.calls.some((c) => c.path === "/branches/br-new-1/databases")).toBe(true);
+    expect(rich.calls.some((c) => c.path === "/branches/br-new-1/roles")).toBe(true);
+    expect(envFile.join("")).toContain("CI_DATABASE_URL=postgresql://neondb_owner:");
+  });
+  it("a connection URI for another host is refused, nothing is written, and the password is not printed", async () => {
+    const neon = fakeNeon({ uriHost: "ep-someone-else.us-east-2.aws.neon.tech" });
+    const { io, envFile, lines } = ioFor(neon);
+    await expect(createBranch(io)).rejects.toThrow("the connection URI does not point at the new branch's own endpoint");
+    expect(envFile).toEqual([]);
+    expect(lines.join("\n")).not.toContain(PASSWORD);
+  });
+  it("a failing connection URI call stops with a fixed message (HTTP status only) and writes nothing", async () => {
+    const neon = fakeNeon({ connectionStatus: 404 });
+    const { io, envFile, lines } = ioFor(neon);
+    await expect(createBranch(io)).rejects.toThrow("could not get the connection URI of the new branch (HTTP 404)");
+    expect(envFile).toEqual([]);
+    expect(lines.join("\n")).not.toContain(PASSWORD);
+  });
+  it("the branch left behind by a failed create is then deleted by the always() step", async () => {
+    const neon = fakeNeon({ connectionStatus: 500 });
+    const a = ioFor(neon);
+    await expect(createBranch(a.io)).rejects.toThrow(Fail);
+    expect(neon.branches.map((b) => b.name)).toContain("ci-run-555-1");
+    const b = ioFor(neon);
+    await deleteBranch(b.io);
+    expect(neon.branches.map((b) => b.name)).not.toContain("ci-run-555-1");
+  });
+  it("retries a 423 Locked (documented as safe to retry) on the connection URI call", async () => {
+    const neon = fakeNeon();
+    const real = neon.fetchImpl;
+    let locked = 1;
+    const wrapped = (async (input: unknown, init?: { method?: string }) => {
+      if (String(input).includes("/connection_uri") && locked-- > 0) return new Response("{}", { status: 423 });
+      return real(input as string, init as RequestInit);
+    }) as unknown as typeof fetch;
+    const { io, sleeps } = ioFor({ ...neon, fetchImpl: wrapped });
+    await createBranch(io);
+    expect(sleeps).toContain(2000);
+  });
+});
+
+describe("listing is paginated and searched", () => {
+  it("delete asks for the branch by name and finds it on a later page", async () => {
+    const root: Branch = { id: "br-root-0001", name: "main", default: true, created_at: "2026-01-01T00:00:00Z" };
+    const fillers: Branch[] = Array.from({ length: 5 }, (_, i) => ({ id: `br-fill-00${i}`, name: `ci-run-${i}-1`, parent_id: root.id, created_at: new Date(NOW).toISOString() }));
+    const mine: Branch = { id: "br-mine-001", name: "ci-run-555-1", parent_id: root.id, created_at: new Date(NOW).toISOString() };
+    const neon = fakeNeon({ branches: [root, ...fillers, mine], pageSize: 1 });
+    // The fake matches `search` against name or id: a search for the whole name finds one branch on page one.
+    const { io } = ioFor(neon);
+    await deleteBranch(io);
+    expect(neon.branches.map((b) => b.name)).not.toContain("ci-run-555-1");
+    expect(neon.listCalls[0]).toContain("search=ci-run-555-1");
+    expect(neon.listCalls[0]).toContain("limit=100");
+  });
+  it("the sweep follows pagination.next across pages", async () => {
+    const root: Branch = { id: "br-root-0001", name: "main", default: true, created_at: "2026-01-01T00:00:00Z" };
+    const old = (i: number): Branch => ({ id: `br-old-00${i}`, name: `ci-run-${i}-1`, parent_id: root.id, created_at: new Date(NOW - 10 * 3600_000).toISOString() });
+    const neon = fakeNeon({ branches: [root, old(1), old(2), old(3)], pageSize: 1 });
+    const { io, lines } = ioFor(neon);
+    expect(await sweep(io)).toBe(0);
+    expect(neon.branches.map((b) => b.name)).toEqual(["main"]);
+    expect(neon.listCalls.length).toBeGreaterThanOrEqual(3);
+    expect(lines.join("\n")).toContain("3 stale CI branches deleted");
+  });
+  it("a repeating cursor stops the listing at the second page", async () => {
+    const root: Branch = { id: "br-root-0001", name: "main", default: true, created_at: "2026-01-01T00:00:00Z" };
+    let pages = 0;
+    const fetchImpl = (async (input: unknown) => {
+      if (String(input).includes("/branches?")) {
+        pages++;
+        return new Response(JSON.stringify({ branches: [root], pagination: { next: "same" } }), { status: 200 });
+      }
+      return new Response("{}", { status: 200 });
+    }) as unknown as typeof fetch;
+    const { io } = ioFor({ ...fakeNeon(), fetchImpl });
+    expect(await sweep(io)).toBe(0);
+    expect(pages).toBe(2);
+  });
+  it("a cursor that always changes is cut off after 20 pages", async () => {
+    const root: Branch = { id: "br-root-0001", name: "main", default: true, created_at: "2026-01-01T00:00:00Z" };
+    let pages = 0;
+    const fetchImpl = (async (input: unknown) => {
+      if (String(input).includes("/branches?")) {
+        pages++;
+        return new Response(JSON.stringify({ branches: [root], pagination: { next: `c${pages}` } }), { status: 200 });
+      }
+      return new Response("{}", { status: 200 });
+    }) as unknown as typeof fetch;
+    const { io } = ioFor({ ...fakeNeon(), fetchImpl });
+    expect(await sweep(io)).toBe(0);
+    expect(pages).toBe(20);
   });
 });
 
@@ -240,6 +420,13 @@ describe("delete (by name, never fails the job)", () => {
     const { io } = ioFor(neon);
     expect(await deleteBranch(io)).toBe(0);
     expect(neon.branches.map((b) => b.id)).toEqual(["br-root-0001", "br-other-1"]);
+  });
+  it("deletes only the exact name: the search is a partial match, so the run's smoke branch (suffix) is kept when deleting the main one", async () => {
+    const smoke: Branch = { id: "br-smoke-001", name: "ci-run-555-1-smoke", parent_id: "br-root-0001", created_at: new Date(NOW).toISOString() };
+    const neon = fakeNeon({ branches: [root, mine, smoke] });
+    const { io } = ioFor(neon);
+    await deleteBranch(io);
+    expect(neon.branches.map((b) => b.name)).toEqual(["main", "ci-run-555-1-smoke"]);
   });
   it("is fine when the branch was never created", async () => {
     const neon = fakeNeon({ branches: [root] });
@@ -254,7 +441,7 @@ describe("delete (by name, never fails the job)", () => {
     expect(a.lines.join("\n")).toMatch(/::warning::Could not delete the database branch ci-run-555-1 \(HTTP 500\)/);
     const b = ioFor(fakeNeon({ listStatus: 500 }));
     expect(await deleteBranch(b.io)).toBe(0);
-    expect(b.lines.join("\n")).toMatch(/::warning::Could not list the branches/);
+    expect(b.lines.join("\n")).toMatch(/::warning::Could not list the branches to delete ci-run-555-1; the hourly sweep/);
   });
   it("refuses to delete a protected branch that happens to carry the run's name", async () => {
     const neon = fakeNeon({ branches: [root, { ...mine, protected: true }] });

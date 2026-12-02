@@ -10,7 +10,9 @@ type BaseIo = { env: Env; fetch: typeof fetch; sleep: (ms: number) => Promise<vo
 export function branchName(env: Env, suffix?: string): string;
 export function readApiSettings(env: Env): { key: string; project: string };
 export function isDeletableCiBranch(b: unknown): boolean;
-export function connectionFromCreateResponse(created: unknown, name: string): { url: string; host: string; password: string; branchId: string; endpointId: string };
+export function checkCreated(created: unknown, name: string): { branchId: string; endpointHost: string; endpointId: string };
+export function pickDatabaseAndRole(databases: unknown, roles: unknown): { database: string; role: string };
+export function connectionFromUri(body: unknown, endpointHost: string): { url: string; host: string; password: string };
 export function createBranch(io: BaseIo & { appendEnv: (text: string) => void }): Promise<{ name: string }>;
 export function deleteBranch(io: BaseIo): Promise<number>;
 export function sweep(io: BaseIo): Promise<number>;
