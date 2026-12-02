@@ -1,14 +1,16 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useId, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
+import { Field, fieldClass } from "@/components/ui/field";
+import { linkClass } from "@/components/ui/link-style";
+import { Note } from "@/components/ui/note";
 import { callAdminApi } from "@/lib/admin/api-call"; // not admin-specific: our own routes, status and error code only
 import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from "@/lib/auth/config";
 import { acceptOutcome, INVALID_LINK_MESSAGE, NAME_MAX_LENGTH, validateAcceptForm } from "@/lib/auth/invitation-accept-form";
 import { INVITED_PATH } from "@/lib/auth/login-notice";
 import { resetFormWhenHidden, useResetWhenHidden } from "@/lib/ui/reset-when-hidden";
-import { fieldClass } from "./auth-card";
 import { PasswordField } from "./password-field";
 
 // Turns an emailed single-use link into an account. The token is the credential, so:
@@ -23,6 +25,7 @@ export function AcceptInvitationForm({ token }: { token: string | null }) {
   const [message, setMessage] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const [done, setDone] = useState(false);
+  const nameId = useId();
 
   // Next keeps this page alive and hidden and restores it: no stale message, and the passwords go
   // (the callback ref on the form). The name stays (it is not a secret).
@@ -69,13 +72,13 @@ export function AcceptInvitationForm({ token }: { token: string | null }) {
     window.location.assign(INVITED_PATH);
   }
 
-  if (done) return <p className="text-sm">Your account is ready. Taking you to sign in…</p>;
+  if (done) return <p>Your account is ready. Taking you to sign in…</p>;
 
   if (!heldToken) {
     return (
-      <div className="flex flex-col gap-3 text-sm">
+      <div className="flex flex-col gap-4">
         <p role={message ? "alert" : undefined}>{INVALID_LINK_MESSAGE}</p>
-        <Link href="/login" className="underline">
+        <Link href="/login" className={linkClass}>
           Go to sign in
         </Link>
       </div>
@@ -83,17 +86,16 @@ export function AcceptInvitationForm({ token }: { token: string | null }) {
   }
 
   return (
-    <form ref={resetFormWhenHidden} onSubmit={onSubmit} className="flex flex-col gap-3">
-      <label className="flex flex-col gap-1 text-sm">
-        Your name
-        <input name="name" type="text" autoComplete="name" required maxLength={NAME_MAX_LENGTH} className={fieldClass} />
-      </label>
+    <form ref={resetFormWhenHidden} onSubmit={onSubmit} className="flex flex-col gap-4">
+      <Field id={nameId} label="Your name">
+        <input id={nameId} name="name" type="text" autoComplete="name" required maxLength={NAME_MAX_LENGTH} className={fieldClass} />
+      </Field>
       <PasswordField label="Password" hint={`(${PASSWORD_MIN_LENGTH} to ${PASSWORD_MAX_LENGTH} characters)`} name="password" autoComplete="new-password" minLength={PASSWORD_MIN_LENGTH} maxLength={PASSWORD_MAX_LENGTH} />
       <PasswordField label="Confirm password" name="confirm" autoComplete="new-password" minLength={PASSWORD_MIN_LENGTH} maxLength={PASSWORD_MAX_LENGTH} />
       {message ? (
-        <p role="alert" className="text-sm text-red-700">
+        <Note tone="danger" role="alert">
           {message}
-        </p>
+        </Note>
       ) : null}
       <Button type="submit" disabled={pending}>
         {pending ? "Creating account…" : "Create account"}

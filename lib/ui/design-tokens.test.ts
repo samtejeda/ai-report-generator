@@ -107,6 +107,21 @@ function sourceFiles(dir: string): string[] {
 const RAW_COLOUR = /#[0-9a-fA-F]{3,8}\b|\b(zinc|neutral|gray|slate|stone|red|amber|yellow|green|blue|orange)-\d{2,3}\b|\bdark:|outline-none/;
 
 /**
+ * Files that may hold exact raw values, each for a stated reason. The only one is the QR drawing: a
+ * phone scanner needs black on white whatever the theme, so those two fills are fixed on purpose.
+ * Only the listed literals are allowed in that file; every other raw colour in it still fails.
+ */
+const RAW_COLOUR_EXCEPTIONS: Record<string, { allow: string[]; why: string }> = {
+  "components/auth/totp-qr-code.tsx": { allow: ["#ffffff", "#000000"], why: "the QR drawing is black on white in both themes so a phone can scan it" },
+};
+
+function hasRawColour(file: string): boolean {
+  let text = read(file);
+  for (const literal of RAW_COLOUR_EXCEPTIONS[file]?.allow ?? []) text = text.split(literal).join("");
+  return RAW_COLOUR.test(text);
+}
+
+/**
  * Files that still have raw colours, waiting for their screen's restyle PR. Each restyle PR removes
  * its files from this list, and the test below fails if a file is on it but already clean, so the
  * list can only shrink. The last restyle PR leaves it empty.
@@ -116,18 +131,8 @@ const NOT_YET_RESTYLED = [
   "components/admin/change-role-form.tsx",
   "components/admin/invitation-row.tsx",
   "components/admin/user-row.tsx",
-  "components/auth/accept-invitation-form.tsx",
   "components/auth/backup-codes.tsx",
   "components/auth/change-password-form.tsx",
-  "components/auth/forgot-password-form.tsx",
-  "components/auth/login-form.tsx",
-  "components/auth/mfa-setup.tsx",
-  "components/auth/reset-password-form.tsx",
-  // Added 2026-12-02: these two came in with the QR code PR (#141), merged before this test existed on main. The QR drawing
-  // is deliberately black on white (a fixed contrast so a phone can scan it in both themes); the restyle of the MFA screens
-  // keeps that and takes the rest of the colours from tokens, then removes them from this list.
-  "components/auth/setup-key-panel.tsx",
-  "components/auth/totp-qr-code.tsx",
   "components/reports/download-unsaved-dialog.tsx",
   "components/reports/finalize-blocked-dialog.tsx",
   "components/reports/generate-choice-dialog.tsx",
@@ -149,8 +154,18 @@ describe("components use design tokens only", () => {
   });
 
   it("has no raw hex, palette-named colour, dark: utility or outline-none outside the not-yet-restyled list", () => {
-    const offenders = files.filter((f) => !NOT_YET_RESTYLED.includes(f) && RAW_COLOUR.test(read(f)));
+    const offenders = files.filter((f) => !NOT_YET_RESTYLED.includes(f) && hasRawColour(f));
     expect(offenders).toEqual([]);
+  });
+
+  it("keeps the documented exceptions honest: the file exists, uses every allowed value, and is otherwise clean", () => {
+    for (const [file, { allow, why }] of Object.entries(RAW_COLOUR_EXCEPTIONS)) {
+      expect(files, `${file} no longer exists; remove its exception`).toContain(file);
+      expect(why.length).toBeGreaterThan(10);
+      for (const literal of allow) expect(read(file), `${file} no longer uses ${literal}; remove it from the exception`).toContain(literal);
+      expect(hasRawColour(file), `${file} has a raw colour beyond its exception`).toBe(false);
+      expect(NOT_YET_RESTYLED, `${file} is restyled; it must not be on the not-yet-restyled list`).not.toContain(file);
+    }
   });
 
   it("keeps the not-yet-restyled list honest: every file on it exists and still has a raw colour", () => {
