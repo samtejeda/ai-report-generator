@@ -3,8 +3,10 @@
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
+import { useConfirm } from "@/components/ui/use-confirm";
 import { callAdminApi } from "@/lib/admin/api-call";
 import { adminErrorMessage } from "@/lib/admin/messages";
+import { CONFIRM } from "@/lib/ui/confirm-messages";
 import { useResetWhenHidden } from "@/lib/ui/reset-when-hidden";
 
 // Shown only where the server's own rule would allow a role change (lib/admin/user-actions.ts);
@@ -15,15 +17,26 @@ export function ChangeRoleForm({ userId, name, currentRole, roles }: { userId: s
   const [message, setMessage] = useState<string | null>(null);
   const [done, setDone] = useState(false);
   const [pending, setPending] = useState(false);
+  const makeOwner = useConfirm(CONFIRM.makeOwner);
+  const removeOwner = useConfirm(CONFIRM.removeOwner, { destructive: true });
   useResetWhenHidden(() => {
     setMessage(null);
     setDone(false);
+    makeOwner.close();
+    removeOwner.close();
   });
 
-  async function onSubmit(event: FormEvent<HTMLFormElement>) {
+  // The same two questions as before, in the same order, one dialog at a time: "make an owner"
+  // when the new role is owner, then "remove owner access" when the current role is owner.
+  // Cancel or Esc on either stops everything and nothing is sent.
+  function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (selected === "owner" && !window.confirm("Make this person an owner? Owners can do everything in the practice.")) return;
-    if (currentRole === "owner" && !window.confirm("Remove this person's owner access?")) return;
+    const afterFirst = () => (currentRole === "owner" ? removeOwner.ask(() => void change()) : void change());
+    if (selected === "owner") makeOwner.ask(afterFirst);
+    else afterFirst();
+  }
+
+  async function change() {
     setPending(true);
     setMessage(null);
     setDone(false);
@@ -59,6 +72,8 @@ export function ChangeRoleForm({ userId, name, currentRole, roles }: { userId: s
           Change role
         </Button>
       </div>
+      {makeOwner.dialog}
+      {removeOwner.dialog}
       {message ? <p role="alert">{message}</p> : null}
       {done ? <p role="status">Role changed.</p> : null}
     </form>

@@ -3,8 +3,10 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
+import { useConfirm } from "@/components/ui/use-confirm";
 import { callAdminApi } from "@/lib/admin/api-call";
 import { adminErrorMessage } from "@/lib/admin/messages";
+import { CONFIRM } from "@/lib/ui/confirm-messages";
 import { useResetWhenHidden } from "@/lib/ui/reset-when-hidden";
 
 // Owner only. Ends one assignment (the row stays, marked ended); the person loses that client on
@@ -13,10 +15,13 @@ export function EndAssignmentButton({ assignmentId, description }: { assignmentI
   const router = useRouter();
   const [message, setMessage] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
-  useResetWhenHidden(() => setMessage(null));
+  const confirm = useConfirm(CONFIRM.endAssignment, { destructive: true });
+  useResetWhenHidden(() => {
+    setMessage(null);
+    confirm.close();
+  });
 
-  async function onClick() {
-    if (!window.confirm("End this assignment? The person loses access to this client on their next request.")) return;
+  async function end() {
     setPending(true);
     setMessage(null);
     const result = await callAdminApi(`/api/admin/assignments/${assignmentId}`, "DELETE");
@@ -27,9 +32,10 @@ export function EndAssignmentButton({ assignmentId, description }: { assignmentI
 
   return (
     <div className="flex flex-col gap-2 text-sm">
-      <Button type="button" variant="outline" onClick={onClick} disabled={pending} aria-label={`End assignment: ${description}`}>
+      <Button type="button" variant="outline" onClick={() => confirm.ask(() => void end())} disabled={pending} aria-label={`End assignment: ${description}`}>
         End
       </Button>
+      {confirm.dialog}
       {message ? <p role="alert">{message}</p> : null}
     </div>
   );

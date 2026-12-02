@@ -2,14 +2,16 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useId, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
+import { Field, fieldClass } from "@/components/ui/field";
+import { linkClass } from "@/components/ui/link-style";
+import { Note } from "@/components/ui/note";
 import { authClient } from "@/lib/auth/client";
 import { HOME_PATH } from "@/lib/auth/landing";
 import { codeErrorMessage, codeStepExpired, signInErrorMessage } from "@/lib/auth/login-messages";
 import { captureWait } from "@/lib/auth/rate-limit-wait";
 import { resetFormWhenHidden, useResetWhenHidden } from "@/lib/ui/reset-when-hidden";
-import { fieldClass } from "./auth-card";
 import { PasswordField } from "./password-field";
 
 // Fixed messages only (lib/auth/login-messages.ts): never echo what the server said, and never
@@ -26,6 +28,8 @@ export function LoginForm({ notice: initialNotice = null }: { notice?: string | 
   // Only the address (never the password) is kept, so going back to the password step after an
   // expired code step does not make the person retype it.
   const [email, setEmail] = useState("");
+  const emailId = useId();
+  const codeId = useId();
 
   // Next keeps this page alive and hidden after sign-in and restores it: without this, coming back
   // shows the old code step with the button stuck on "Checking…". Nothing typed here is a draft.
@@ -105,17 +109,15 @@ export function LoginForm({ notice: initialNotice = null }: { notice?: string | 
 
   if (codeStep) {
     return (
-      <form ref={resetFormWhenHidden} onSubmit={onCode} className="flex flex-col gap-3">
-        <p className="text-sm">
-          {useBackup ? "Enter one of your backup codes. Each works once." : "Enter the 6-digit code from your authenticator app."}
-        </p>
-        <label className="flex flex-col gap-1 text-sm">
-          {useBackup ? "Backup code" : "Code"}
+      <form ref={resetFormWhenHidden} onSubmit={onCode} className="flex flex-col gap-4">
+        <p>{useBackup ? "Enter one of your backup codes. Each works once." : "Enter the 6-digit code from your authenticator app."}</p>
+        <Field id={codeId} label={useBackup ? "Backup code" : "Code"}>
           {/* A distinct name per kind of code, the one-time-code hint, and the opt-outs the common
               password managers honour (1Password, LastPass, Bitwarden). Chrome's own manager has no
               documented opt-out, so a saved password may still be offered here; nothing sensitive
               leaves the browser either way. */}
           <input
+            id={codeId}
             key={useBackup ? "backup" : "totp"}
             name={useBackup ? "backup-code" : "otp-code"}
             type="text"
@@ -131,43 +133,42 @@ export function LoginForm({ notice: initialNotice = null }: { notice?: string | 
             required
             className={fieldClass}
           />
-        </label>
-        <label className="flex items-start gap-2 text-sm">
-          <input name="trust-device" type="checkbox" className="mt-1" />
+        </Field>
+        <label className="flex items-start gap-3 max-sm:min-h-11">
+          <input name="trust-device" type="checkbox" className="mt-1 size-5 shrink-0 accent-primary" />
           <span>Trust this device for 14 days. Only on a device you own and do not share. You will still need your password.</span>
         </label>
         {message ? (
-          <p role="alert" className="text-sm text-red-700">
+          <Note tone="danger" role="alert">
             {message}
-          </p>
+          </Note>
         ) : null}
         <Button type="submit" disabled={pending}>
           {pending ? "Checking…" : "Continue"}
         </Button>
-        <button type="button" className="text-left text-sm underline" onClick={() => setUseBackup((v) => !v)}>
+        <Button type="button" variant="link" className="self-start px-0" onClick={() => setUseBackup((v) => !v)}>
           {useBackup ? "Use my authenticator app instead" : "Use a backup code instead"}
-        </button>
+        </Button>
       </form>
     );
   }
 
   return (
-    <form ref={resetFormWhenHidden} onSubmit={onSubmit} className="flex flex-col gap-3">
-      {notice ? <p role="status" className="text-sm">{notice}</p> : null}
-      <label className="flex flex-col gap-1 text-sm">
-        Email
-        <input name="email" type="email" autoComplete="username" required defaultValue={email} className={fieldClass} />
-      </label>
+    <form ref={resetFormWhenHidden} onSubmit={onSubmit} className="flex flex-col gap-4">
+      {notice ? <Note role="status">{notice}</Note> : null}
+      <Field id={emailId} label="Email">
+        <input id={emailId} name="email" type="email" autoComplete="username" required defaultValue={email} className={fieldClass} />
+      </Field>
       <PasswordField label="Password" name="password" autoComplete="current-password" />
       {message ? (
-        <p role="alert" className="text-sm text-red-700">
+        <Note tone="danger" role="alert">
           {message}
-        </p>
+        </Note>
       ) : null}
       <Button type="submit" disabled={pending}>
         {pending ? "Signing in…" : "Sign in"}
       </Button>
-      <Link href="/forgot-password" className="text-sm underline">
+      <Link href="/forgot-password" className={linkClass}>
         Forgot your password?
       </Link>
     </form>

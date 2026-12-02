@@ -313,6 +313,40 @@ The Account page (`/account`): change password, backup codes and sign out. Nothi
 | M5 | At **375 px** wide | No sideways scroll; 16 px margin; boxes 40 px, buttons at least 44 px; the two checkbox and button rows wrap, not overflow |
 | M6 | In **dark mode** | Dark surface, light text, visible box borders, section lines and focus ring; the message and note boxes are readable |
 | M7 | **Keyboard only** | Tab order follows the page top to bottom; every focus shows a green ring; Show buttons and the checkbox work with Space; Enter in a password box submits |
+## L. Sign-in screens, restyled (feat/restyle-auth; not yet clicked through in a browser)
+
+The sign-in, code, forgot-password, reset-password, accept-invitation and authenticator-enrollment screens now use the Calm paper look. Nothing they do changed; look for layout, colour and focus only. Use a synthetic person; for the authenticator screens one who has not enrolled yet (see J).
+
+| # | Do | Expect |
+|---|---|---|
+| L1 | Open `/login` on a desktop window | A centred card on the pale-green page, serif title "Sign in", labelled Email and Password boxes, a **Show** button beside Password, one solid green **Sign in** button, an underlined green "Forgot your password?" link, the theme button top right |
+| L2 | Sign in with a wrong password | A boxed red-edged message in words (not colour alone), the typed email stays, the password box is empty |
+| L3 | Sign in as an enrolled person | The code step: one labelled Code box, the "Trust this device" checkbox (large enough to tap), **Continue**, and an underlined "Use a backup code instead" that swaps the box |
+| L4 | `/forgot-password`, send, then `/reset-password` with a real emailed link, then `/accept-invitation` with a real invitation | Same card, labelled boxes, one main button each; the "link is on its way", "password was changed" and "not valid" sentences stand alone with an underlined link underneath |
+| L5 | Authenticator screens (step 1 password, step 2 code, step 3 backup codes) | Step 1: the install hint is a boxed note. Step 2: the QR code is **black on white with a visible edge**, the note about the same phone is boxed, the setup key is in a tinted monospace box that wraps, Code box below. Step 3: backup codes in a tinted two-column box and one **I have saved them** button |
+| L6 | At **375 px** wide, every screen above | No sideways scroll; the card has a 16 px margin; boxes 40 px, buttons and links at least 44 px tall; the QR code about 250 px with its white margin; the setup key wraps instead of overflowing |
+| L7 | In **dark mode** (theme button), every screen above | Dark surface, light text, visible box borders and focus ring, readable message boxes and links; **the QR code is still black on white** and scans with a phone |
+| L8 | **Keyboard only** | Tab order follows the screen (Email, Password, Show, Sign in, link); each focus is a visible green ring; the Show button changes the box between hidden and visible and Esc/Enter do nothing odd; Enter in a box submits |
+## K. The shared confirmation dialog (feat/restyle-dialog; not yet clicked through in a browser)
+
+One in-page dialog replaced the browser's own box in nine places and the Clear notes question. Every row has the same three ways out: **Cancel** (first button, has the focus when it opens), **Esc** (does exactly what Cancel does) and the confirm button. Cancel and Esc must close it and change nothing (no request: check the Network panel); the confirm button closes it and runs the action. Needs the owner, an associate, a client, a pending invitation, an assignment and a generated report (real mode for Clear notes).
+
+| # | Do | Expect |
+|---|---|---|
+| K1 | Client page, **Delete client** | Dialog "Delete this client?" with "It will disappear for everyone in the practice." Cancel / Esc: client stays, no request. **Delete client** (danger-coloured button): goes to the clients list, client gone |
+| K2 | Admin, Users, **Deactivate** on an associate | "Deactivate this person?" Cancel / Esc: still active. **Deactivate**: the person is deactivated. (**Reactivate** asks nothing, as before) |
+| K3 | Admin, Users, **Reset authenticator** on an enrolled associate | "Reset this person's authenticator?" with the sign-out and new-phone sentence. Cancel / Esc: no reset. **Reset authenticator**: "Authenticator reset." |
+| K4 | Admin, Invitations, **Revoke** on a pending invitation (**Resend** asks nothing) | "Revoke this invitation?" Cancel / Esc: invitation stays pending. **Revoke invitation**: revoked |
+| K5 | Admin, Assignments, **End** on a row | "End this assignment?" Cancel / Esc: row stays active. **End assignment**: row marked ended |
+| K6 | Admin, Users, change an associate's role to **owner**, press **Change role** | "Make this person an owner?" Cancel / Esc: role unchanged, nothing sent. **Make owner**: role changes |
+| K7 | Admin, Users, change an **owner** (a second one) to another role | "Remove this person's owner access?" (heading only). Cancel / Esc: unchanged. **Remove owner access**: role changes |
+| K8 | Report page (generated, no unsaved text), **Finalize report** | "Finalize this report?" with "It cannot be edited afterwards." Cancel / Esc: still editable. **Finalize report** (main button, not red): report finalized. With unsaved text in a section the older "unsaved" popup shows first, as before |
+| K9 | Admin, Inference endpoint, **Clear** (an endpoint must be set) | "Clear the inference endpoint for this practice?" Cancel / Esc: endpoint stays. **Clear endpoint**: "Endpoint cleared." |
+| K10 | (real mode) Report page, notes with text, **Clear notes** | "Clear these notes?" with "The saved notes for this report are deleted. This cannot be undone." **Keep my notes** (first, focused) and Esc: notes stay and the cursor is back on the Clear notes button. **Clear notes**: the box empties and the cursor goes into it |
+| K11 | In any row above at **375 px** | The dialog fits with a 16 px margin each side, no sideways scroll, buttons at least 44 px tall, readable text; the page behind does not scroll |
+| K12 | In any row above in **dark mode** (theme button) | Dialog is the dark surface with light text and a visible edge; the backdrop dims the page; the destructive button's danger text and border are readable |
+| K13 | In any row above with the **keyboard only** | Tab and Shift+Tab stay inside the dialog (never reach the page behind); Enter/Space on the focused button acts; after Cancel or Esc the focus returns to the button you pressed (K10: the Clear notes button) |
+| K14 | Leave a dialog open and press the browser's Back, then forward | No dialog is open when you return |
 
 ## Results
 
@@ -336,5 +370,7 @@ First run (owner only, 2026-10-28 to 2026-10-30): see [MANUAL-TEST-RESULTS-2026-
 | I1 to I25 | | |
 | J1 to J11 | | |
 | M1 to M7 | | |
+| L1 to L8 | | |
+| K1 to K14 | | |
 
 After the run, hand this table to the supervising session. It reads the audit log from the database (read-only) and checks that each action above left the expected `client.*`, `report.*`, `auth.*` and `authz.denied` rows, and none of them contains client text.
