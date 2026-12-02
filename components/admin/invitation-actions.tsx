@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
+import { Note } from "@/components/ui/note";
 import { useConfirm } from "@/components/ui/use-confirm";
 import { callAdminApi } from "@/lib/admin/api-call";
 import { INVITE_RESENT_MESSAGE, INVITE_REVOKED_MESSAGE } from "@/lib/admin/invitation-view";
@@ -45,18 +46,22 @@ export function InvitationActions({ id, email }: { id: string; email: string }) 
   }
 
   return (
-    <div className="flex flex-col gap-2 text-sm">
+    <div className="flex flex-col gap-2">
       <div className="flex flex-wrap gap-2">
-        <Button type="button" variant="outline" disabled={pending} onClick={() => void run("resend_invitation")} aria-label={`Resend invitation to ${email}`}>
+        <Button type="button" variant="secondary" disabled={pending} onClick={() => void run("resend_invitation")} aria-label={`Resend invitation to ${email}`}>
           Resend
         </Button>
-        <Button type="button" variant="outline" disabled={pending} onClick={onRevoke} aria-label={`Revoke invitation to ${email}`}>
+        <Button type="button" variant="destructive" disabled={pending} onClick={onRevoke} aria-label={`Revoke invitation to ${email}`}>
           Revoke
         </Button>
       </div>
       {confirm.dialog}
-      {message ? <p role="alert">{message}</p> : null}
-      {status ? <p role="status">{status}</p> : null}
+      {message ? (
+        <Note tone="danger" role="alert">
+          {message}
+        </Note>
+      ) : null}
+      {status ? <Note role="status">{status}</Note> : null}
     </div>
   );
 }

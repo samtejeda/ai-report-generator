@@ -1,9 +1,10 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState, type FormEvent } from "react";
-import { fieldClass } from "@/components/auth/auth-card";
+import { useId, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
+import { Field, fieldClass } from "@/components/ui/field";
+import { Note } from "@/components/ui/note";
 import { callAdminApi } from "@/lib/admin/api-call";
 import { adminErrorMessage } from "@/lib/admin/messages";
 import { useResetWhenHidden } from "@/lib/ui/reset-when-hidden";
@@ -20,6 +21,8 @@ export function AssignClientForm({ people, clients }: { people: Option[]; client
   const [message, setMessage] = useState<string | null>(null);
   const [done, setDone] = useState(false);
   const [pending, setPending] = useState(false);
+  const personId = useId();
+  const clientBoxId = useId();
   useResetWhenHidden(() => {
     setMessage(null);
     setDone(false);
@@ -40,10 +43,10 @@ export function AssignClientForm({ people, clients }: { people: Option[]; client
   }
 
   return (
-    <form onSubmit={onSubmit} className="flex flex-col gap-3 text-sm">
-      <label className="flex flex-col gap-1">
-        Person
+    <form onSubmit={onSubmit} className="flex flex-col gap-4">
+      <Field id={personId} label="Person">
         <select
+          id={personId}
           value={userId}
           onChange={(e) => {
             setUserId(e.target.value);
@@ -58,10 +61,10 @@ export function AssignClientForm({ people, clients }: { people: Option[]; client
             </option>
           ))}
         </select>
-      </label>
-      <label className="flex flex-col gap-1">
-        Client
+      </Field>
+      <Field id={clientBoxId} label="Client">
         <select
+          id={clientBoxId}
           value={clientId}
           onChange={(e) => {
             setClientId(e.target.value);
@@ -76,12 +79,18 @@ export function AssignClientForm({ people, clients }: { people: Option[]; client
             </option>
           ))}
         </select>
-      </label>
-      {message ? <p role="alert">{message}</p> : null}
-      {done ? <p role="status">Assigned. It applies on their next request.</p> : null}
-      <Button type="submit" disabled={pending}>
-        Assign
-      </Button>
+      </Field>
+      {message ? (
+        <Note tone="danger" role="alert">
+          {message}
+        </Note>
+      ) : null}
+      {done ? <Note role="status">Assigned. It applies on their next request.</Note> : null}
+      <div>
+        <Button type="submit" disabled={pending}>
+          Assign
+        </Button>
+      </div>
     </form>
   );
 }

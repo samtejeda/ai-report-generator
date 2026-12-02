@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { SignOutButton } from "@/components/auth/sign-out-button";
 import { Button } from "@/components/ui/button";
+import { Note } from "@/components/ui/note";
 import { useConfirm } from "@/components/ui/use-confirm";
 import { callAdminApi } from "@/lib/admin/api-call";
 import { adminErrorMessage, needsReauth } from "@/lib/admin/messages";
@@ -47,14 +48,18 @@ export function ResetMfaButton({ userId, name, enrolled }: { userId: string; nam
   }
 
   return (
-    <div className="flex flex-col gap-2 text-sm">
-      <Button type="button" variant="outline" onClick={() => confirm.ask(() => void reset())} disabled={pending || !enrolled} aria-label={`Reset authenticator of ${name}`}>
+    <div className="flex flex-col gap-2">
+      <Button type="button" variant="secondary" onClick={() => confirm.ask(() => void reset())} disabled={pending || !enrolled} aria-label={`Reset authenticator of ${name}`}>
         Reset authenticator
       </Button>
       {confirm.dialog}
-      {message ? <p role="alert">{message}</p> : null}
+      {message ? (
+        <Note tone="danger" role="alert">
+          {message}
+        </Note>
+      ) : null}
       {reauth ? <SignOutButton /> : null}
-      {done ? <p role="status">Authenticator reset. They set up a new phone at their next sign-in.</p> : null}
+      {done ? <Note role="status">Authenticator reset. They set up a new phone at their next sign-in.</Note> : null}
     </div>
   );
 }

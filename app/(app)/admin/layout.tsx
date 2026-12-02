@@ -10,7 +10,7 @@ async function OwnerOnly({ children }: { children: ReactNode }) {
 
 export default function AdminLayout({ children }: { children: ReactNode }) {
   return (
-    <Suspense fallback={<p className="p-3 text-sm">Loading…</p>}>
+    <Suspense fallback={<p className="p-4 text-muted-foreground">Loading…</p>}>
       <OwnerOnly>{children}</OwnerOnly>
     </Suspense>
   );

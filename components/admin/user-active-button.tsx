@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
+import { Note } from "@/components/ui/note";
 import { useConfirm } from "@/components/ui/use-confirm";
 import { callAdminApi } from "@/lib/admin/api-call";
 import { adminErrorMessage } from "@/lib/admin/messages";
@@ -31,12 +32,16 @@ export function UserActiveButton({ userId, name, active }: { userId: string; nam
   }
 
   return (
-    <div className="flex flex-col gap-2 text-sm">
-      <Button type="button" variant={active ? "destructive" : "outline"} onClick={() => (active ? confirm.ask(() => void run()) : void run())} disabled={pending} aria-label={`${active ? "Deactivate" : "Reactivate"} ${name}`}>
+    <div className="flex flex-col gap-2">
+      <Button type="button" variant={active ? "destructive" : "secondary"} onClick={() => (active ? confirm.ask(() => void run()) : void run())} disabled={pending} aria-label={`${active ? "Deactivate" : "Reactivate"} ${name}`}>
         {active ? "Deactivate" : "Reactivate"}
       </Button>
       {confirm.dialog}
-      {message ? <p role="alert">{message}</p> : null}
+      {message ? (
+        <Note tone="danger" role="alert">
+          {message}
+        </Note>
+      ) : null}
     </div>
   );
 }

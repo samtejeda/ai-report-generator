@@ -1,10 +1,11 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState, type FormEvent } from "react";
-import { fieldClass } from "@/components/auth/auth-card";
+import { useId, useState, type FormEvent } from "react";
 import { SignOutButton } from "@/components/auth/sign-out-button";
 import { Button } from "@/components/ui/button";
+import { Field, fieldClass, fieldDescribedBy } from "@/components/ui/field";
+import { Note } from "@/components/ui/note";
 import { callAdminApi } from "@/lib/admin/api-call";
 import { INVITE_CREATED_MESSAGE, validateInviteEmail } from "@/lib/admin/invitation-view";
 import { adminErrorMessage, needsReauth } from "@/lib/admin/messages";
@@ -21,6 +22,7 @@ export function InviteForm() {
   const [created, setCreated] = useState(false);
   const [reauth, setReauth] = useState(false);
   const [pending, setPending] = useState(false);
+  const emailId = useId();
 
   // Next keeps this page alive and hidden and restores its state: no stale "created" line, error or
   // re-sign-in prompt on return. The address in the box is kept.
@@ -51,10 +53,10 @@ export function InviteForm() {
   }
 
   return (
-    <form onSubmit={onSubmit} className="flex flex-col gap-3 text-sm">
-      <label className="flex flex-col gap-1">
-        Email address
+    <form onSubmit={onSubmit} className="flex flex-col gap-4">
+      <Field id={emailId} label="Email address" help="They join as an associate and see no client until you assign one.">
         <input
+          id={emailId}
           name="email"
           type="email"
           value={email}
@@ -65,12 +67,16 @@ export function InviteForm() {
           autoCapitalize="none"
           spellCheck={false}
           className={fieldClass}
+          aria-describedby={fieldDescribedBy(emailId, { help: true })}
         />
-      </label>
-      <p>They join as an associate and see no client until you assign one.</p>
-      {message ? <p role="alert">{message}</p> : null}
+      </Field>
+      {message ? (
+        <Note tone="danger" role="alert">
+          {message}
+        </Note>
+      ) : null}
       {reauth ? <SignOutButton /> : null}
-      {created ? <p role="status">{INVITE_CREATED_MESSAGE}</p> : null}
+      {created ? <Note role="status">{INVITE_CREATED_MESSAGE}</Note> : null}
       <div>
         <Button type="submit" disabled={pending}>
           {pending ? "Inviting…" : "Invite an associate"}

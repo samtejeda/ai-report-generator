@@ -112,10 +112,6 @@ const RAW_COLOUR = /#[0-9a-fA-F]{3,8}\b|\b(zinc|neutral|gray|slate|stone|red|amb
  * list can only shrink. The last restyle PR leaves it empty.
  */
 const NOT_YET_RESTYLED = [
-  "app/(app)/admin/assignments/page.tsx",
-  "components/admin/change-role-form.tsx",
-  "components/admin/invitation-row.tsx",
-  "components/admin/user-row.tsx",
   "components/auth/accept-invitation-form.tsx",
   "components/auth/backup-codes.tsx",
   "components/auth/change-password-form.tsx",

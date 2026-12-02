@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
+import { Note } from "@/components/ui/note";
 import { useConfirm } from "@/components/ui/use-confirm";
 import { callAdminApi } from "@/lib/admin/api-call";
 import { adminErrorMessage } from "@/lib/admin/messages";
@@ -31,12 +32,16 @@ export function EndAssignmentButton({ assignmentId, description }: { assignmentI
   }
 
   return (
-    <div className="flex flex-col gap-2 text-sm">
-      <Button type="button" variant="outline" onClick={() => confirm.ask(() => void end())} disabled={pending} aria-label={`End assignment: ${description}`}>
+    <div className="flex flex-col gap-2">
+      <Button type="button" variant="secondary" onClick={() => confirm.ask(() => void end())} disabled={pending} aria-label={`End assignment: ${description}`}>
         End
       </Button>
       {confirm.dialog}
-      {message ? <p role="alert">{message}</p> : null}
+      {message ? (
+        <Note tone="danger" role="alert">
+          {message}
+        </Note>
+      ) : null}
     </div>
   );
 }

@@ -3,6 +3,8 @@
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
+import { fieldClass } from "@/components/ui/field";
+import { Note } from "@/components/ui/note";
 import { useConfirm } from "@/components/ui/use-confirm";
 import { callAdminApi } from "@/lib/admin/api-call";
 import { adminErrorMessage } from "@/lib/admin/messages";
@@ -48,9 +50,9 @@ export function ChangeRoleForm({ userId, name, currentRole, roles }: { userId: s
   }
 
   return (
-    <form onSubmit={onSubmit} className="flex flex-col gap-2 text-sm">
+    <form onSubmit={onSubmit} className="flex flex-col gap-2">
       <div className="flex flex-wrap items-center gap-2">
-        <label className="flex items-center gap-2">
+        <label className="flex items-center gap-2 text-sm font-medium">
           Role
           <select
             value={selected}
@@ -59,7 +61,7 @@ export function ChangeRoleForm({ userId, name, currentRole, roles }: { userId: s
               setDone(false);
             }}
             aria-label={`Role for ${name}`}
-            className="h-9 rounded-md border border-zinc-300 bg-transparent px-2 text-sm"
+            className={`${fieldClass} w-auto`}
           >
             {roles.map((r) => (
               <option key={r} value={r}>
@@ -68,14 +70,18 @@ export function ChangeRoleForm({ userId, name, currentRole, roles }: { userId: s
             ))}
           </select>
         </label>
-        <Button type="submit" variant="outline" disabled={pending || selected === currentRole} aria-label={`Change role of ${name}`}>
+        <Button type="submit" variant="secondary" disabled={pending || selected === currentRole} aria-label={`Change role of ${name}`}>
           Change role
         </Button>
       </div>
       {makeOwner.dialog}
       {removeOwner.dialog}
-      {message ? <p role="alert">{message}</p> : null}
-      {done ? <p role="status">Role changed.</p> : null}
+      {message ? (
+        <Note tone="danger" role="alert">
+          {message}
+        </Note>
+      ) : null}
+      {done ? <Note role="status">Role changed.</Note> : null}
     </form>
   );
 }
