@@ -65,6 +65,18 @@ describe("llm_metadata, the real variant, is closed too", () => {
     expect(llmMetadataSchema.safeParse({ ...good, flags: [] }).success).toBe(true);
   });
 
+  it("extractCached is a boolean and optional (rows written before the extraction cache still validate); nothing else about the extraction is accepted", () => {
+    const withoutExtract = { ...good, passes: [pass("filter"), pass("generate")] };
+    expect(llmMetadataSchema.parse({ ...withoutExtract, extractCached: true })).toEqual({ ...withoutExtract, extractCached: true });
+    expect(llmMetadataSchema.parse({ ...good, extractCached: false })).toEqual({ ...good, extractCached: false });
+    expect(llmMetadataSchema.safeParse(good).success).toBe(true);
+    for (const bad of [{ ...good, extractCached: "yes" }, { ...good, extractCached: 1 }, { ...good, extractCached: null }, { ...good, extracted: { observations: ["x"] } }, { ...good, extractCacheWriteFailed: true }]) {
+      expect(llmMetadataSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    }
+    // The stub variant has no such field.
+    expect(llmMetadataSchema.safeParse({ mode: "stub", model: "qwen3:1.7b", inputTokens: 1, outputTokens: 1, latencyMs: 1, costUsd: 0, extractCached: true }).success).toBe(false);
+  });
+
   it("refuses text anywhere: a prompt, an output, an endpoint, a free flag, a URL as a model, a bad id, bad numbers", () => {
     for (const bad of [
       { ...good, prompt: "x" },

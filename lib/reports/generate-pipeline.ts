@@ -1,8 +1,8 @@
-import { PipelineError, runPipeline, toGenerationFailure, type PipelineResult } from "@/lib/ai/inference";
+import { extractionCacheKey, PipelineError, runPipeline, toGenerationFailure, type PipelineResult } from "@/lib/ai/inference";
 import { AUDIT_MISSING_FIELDS, audit } from "@/lib/audit";
 import type { SessionContext } from "@/lib/auth/session";
 import { failGeneration, finishGeneration, type FromStatus } from "@/lib/db/report-generate";
-import { readReportNotes } from "@/lib/db/report-notes";
+import { readReportNotes, setNotesExtraction } from "@/lib/db/report-notes";
 import { claimAtProceed, precheckGeneration, recordFailure, type ProceedClaim } from "@/lib/db/report-generate-pipeline";
 import { generatedTextSchema } from "./content";
 import { REAL_BUDGET_MS, REAL_CALL_TIMEOUT_MS } from "./generation-limits";
@@ -20,6 +20,14 @@ import { llmMetadataSchema, type GenerationFailure } from "./generation";
  * lib/ai from the notes and from the methodology version the REPORT pinned (read from the database
  * through the tenant layer), to the practice's own allow-listed endpoint and nowhere else. No
  * cloud model, no fallback: any failure ends in an error with a fixed code.
+ *
+ * Extraction cache (Sam, 2026-11-25; only when the notes are the STORED ones, never for text sent in the body):
+ * the extract pass is skipped when report_notes holds an extraction whose key equals
+ * extractionCacheKey(notes, models), that is, made from exactly these notes, this extract prompt version
+ * and this extract model. A fresh, validated extraction is stored (compare-and-set on the text, so it is
+ * never attached to text it was not made from). The extraction is raw client-derived content: it stays in
+ * report_notes and is never returned, audited, logged, put in llm_metadata or put in an error. A failed
+ * cache write never fails the run; it logs one fixed event with a closed reason.
  *
  * Two steps for thin notes (Sam, 2026-11-09, PROGRESS decisions row 17):
  *   1st call: if the filter finds the notes thin, NOTHING is generated, the report is left exactly
@@ -56,6 +64,28 @@ class ClaimRefused extends Error {
   }
 }
 
+/**
+ * The pipeline's `onExtracted` hook: stores the fresh extraction for exactly these notes under `key`. A store
+ * error or an extraction the data layer refuses (too large) throws, so lib/ai reports it as a failed write
+ * (it swallows the error); the closed reason is kept for the one log line. "stale" (the person changed or
+ * cleared the notes meanwhile), a finalized report or a missing row are normal races: nothing stored, no error.
+ */
+function cacheStore(session: SessionContext, reportId: string, notes: string, key: string, note: (problem: "store_error" | "invalid") => void) {
+  return async (extracted: unknown): Promise<void> => {
+    let result;
+    try {
+      result = await setNotesExtraction(session, { reportId, notes, extracted, key });
+    } catch {
+      note("store_error");
+      throw new Error("cache write failed"); // fixed text: the cause may carry content
+    }
+    if (!result.ok && result.reason === "invalid") {
+      note("invalid");
+      throw new Error("cache write refused");
+    }
+  };
+}
+
 const sum = (values: (number | null)[]): number | undefined => (values.some((v) => v !== null) ? values.reduce<number>((a, v) => a + (v ?? 0), 0) : undefined);
 
 export async function generateSectionWithPipeline(
@@ -70,11 +100,15 @@ export async function generateSectionWithPipeline(
   // The notes: the request's, else the report's stored ones (read through the visibility rule, so a report the
   // caller may not see is the same not-found before anything is counted or written). Never logged or returned.
   let notes = input.notes;
+  // The stored extraction, only when the notes themselves are the stored ones (a body with its own text neither reads nor writes the cache).
+  let storedExtraction: { extracted: unknown; key: string } | null = null;
+  const notesAreStored = notes === undefined;
   if (notes === undefined) {
     try {
       const stored = await readReportNotes(session, ids.reportId);
       if (!stored.ok) return { ok: false, kind: "not_found" };
       notes = stored.notes?.content;
+      storedExtraction = stored.notes?.extraction ?? null;
     } catch {
       return { ok: false, kind: "failed", reason: "internal" }; // ReportNotesStoreError: a code, no text
     }
@@ -87,6 +121,21 @@ export async function generateSectionWithPipeline(
     if (pre.reason === "rate_limited" || pre.reason === "busy") return { ok: false, kind: "rate_limited", retryAfterSeconds: pre.retryAfterSeconds };
     return { ok: false, kind: pre.reason === "not_generatable" ? "conflict" : pre.reason };
   }
+
+  // The cache key for these notes and the models this run uses; null when the notes are not the stored ones
+  // (or the key cannot be made: then the run simply extracts). Never logged.
+  let cacheKey: string | null = null;
+  if (notesAreStored && notes !== undefined) {
+    try {
+      cacheKey = extractionCacheKey(notes, pre.models);
+    } catch {
+      cacheKey = null;
+    }
+  }
+  const cachedExtraction = cacheKey !== null && storedExtraction !== null && storedExtraction.key === cacheKey ? storedExtraction.extracted : undefined;
+  // Why a cache write failed, from a closed list; set by the hook below, logged once after the run.
+  let cacheWriteProblem: "store_error" | "invalid" | null = null;
+  const storeExtraction = cacheKey === null || notes === undefined ? undefined : cacheStore(session, ids.reportId, notes, cacheKey, (p) => void (cacheWriteProblem = p));
 
   // The status the claim moved the report out of, once it has (what a regenerate or a failure is recorded against).
   let claimedFrom: FromStatus | null = null;
@@ -118,6 +167,7 @@ export async function generateSectionWithPipeline(
           // The report's own methodology version, not whatever the template has active today.
           methodologyPromptId: pre.methodologyPromptId,
           proceedIfInsufficient: input.confirm,
+          ...(cacheKey !== null ? { cachedExtraction, onExtracted: storeExtraction } : {}),
           onProceed: async () => {
             const claim = await claimAtProceed(session, target);
             if (!claim.ok) throw new ClaimRefused(claim);
@@ -138,6 +188,9 @@ export async function generateSectionWithPipeline(
       }
       return await fail(error instanceof PipelineError ? toGenerationFailure(error.code) : "internal");
     }
+
+    // A cache write that failed did not fail the run. One fixed event, a closed reason, nothing else.
+    if (result.extractCacheWriteFailed) console.error(JSON.stringify({ event: "extract_cache_write_failed", reason: cacheWriteProblem ?? "store_error" }));
 
     // The filter found the notes thin and the person has not confirmed: nothing was generated and the
     // report is untouched. Say what is missing (category names from a closed list, never notes or model words).
@@ -167,7 +220,7 @@ export async function generateSectionWithPipeline(
     // with the flag, and is stored as that: the filter and the writer disagreed, and the person sees the flag.)
     const text = generatedTextSchema.safeParse(result.section.content);
     const metadata = result.methodologyPromptId
-      ? llmMetadataSchema.safeParse({ mode: "real", methodologyPromptId: result.methodologyPromptId, passes: result.passes, flags: result.section.flags, costUsd: 0 })
+      ? llmMetadataSchema.safeParse({ mode: "real", methodologyPromptId: result.methodologyPromptId, passes: result.passes, flags: result.section.flags, extractCached: result.extractCached, costUsd: 0 })
       : null;
     if (!text.success || !metadata?.success) return await fail("invalid_output");
 

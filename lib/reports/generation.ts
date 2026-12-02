@@ -60,6 +60,8 @@ const realMetadataSchema = z.strictObject({
     .array(z.enum(AUDIT_SECTION_FLAGS))
     .max(AUDIT_SECTION_FLAGS.length)
     .refine((a) => new Set(a).size === a.length),
+  // True when a stored extraction replaced the extract pass (then `passes` has no `extract` entry). Optional so rows written before the cache still validate.
+  extractCached: z.boolean().optional(),
   costUsd: z.literal(0),
 });
 export const llmMetadataSchema = z.discriminatedUnion("mode", [stubLlmMetadataSchema, realMetadataSchema]);
