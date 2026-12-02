@@ -321,6 +321,22 @@ One in-page dialog replaced the browser's own box in nine places and the Clear n
 | K13 | In any row above with the **keyboard only** | Tab and Shift+Tab stay inside the dialog (never reach the page behind); Enter/Space on the focused button acts; after Cancel or Esc the focus returns to the button you pressed (K10: the Clear notes button) |
 | K14 | Leave a dialog open and press the browser's Back, then forward | No dialog is open when you return |
 
+## P. Practice administration screens, restyled (feat/restyle-admin; not yet clicked through in a browser)
+
+The owner's screens: Practice, People, Invite an associate, Client assignments, Inference endpoint. Nothing they do or say changed (the questions their buttons ask are section K). Needs the owner, an associate, a deactivated person, invitations in each state, one assignment and an endpoint set.
+
+| # | Do | Expect |
+|---|---|---|
+| P1 | Owner opens **Practice** on a desktop window | Serif title, one card with four underlined green links (People, Invite an associate, Client assignments, Inference endpoint) separated by thin lines |
+| P2 | **People** | "Back to practice" above the title, an "Invite an associate" link, then one card per person: the name, four labelled facts (Email, Role, Status, Authenticator; label muted, value beside it from 640 px), a thin line, then the actions: **Change role** list and quiet button, red-edged **Deactivate** (or quiet **Reactivate**), quiet **Reset authenticator**. A deactivated person shows an amber **Deactivated** label; you see "(you)" on your own card |
+| P3 | **Invite an associate** | A card with a labelled Email box, its help sentence under it, one solid **Invite an associate** button; below, an **Invitations** heading and one card per invitation with its address, a status label with its word (Pending, Expired in amber, Revoked, Accepted), times, and quiet **Resend** / red-edged **Revoke** where they apply; create one and get the boxed "created" note |
+| P4 | **Client assignments** | A **Current assignments** card (each row: client and person sentence, "Since ...", quiet **End**) and an **Assign a client** card with two labelled lists and one solid **Assign** |
+| P5 | **Inference endpoint** | One card: "Current: ..." in monospace that wraps, a labelled box with the format help under it, solid **Save**, quiet **Clear** (disabled when none is set), and the muted sign-in sentence |
+| P6 | Make a request fail (for example Save with a bad address) and one succeed | A boxed red-edged message in words, the typed address stays; a boxed note for success |
+| P7 | At **375 px** wide, every screen above | No sideways scroll; 16 px margin; the labelled facts stack; every box, list and button at least 40 px (44 px for buttons and links); button rows wrap |
+| P8 | In **dark mode** | Dark cards with visible edges and thin lines, readable status labels (the amber and accent ones too), red-edged buttons readable, boxed notes readable |
+| P9 | **Keyboard only** | Tab goes Back link, then each card's controls in reading order; every focus shows a green ring; lists open with the arrow keys; Enter submits |
+
 ## Results
 
 First run (owner only, 2026-10-28 to 2026-10-30): see [MANUAL-TEST-RESULTS-2026-10-28.md](MANUAL-TEST-RESULTS-2026-10-28.md). Second run, in progress: see [MANUAL-TEST-RESULTS-2026-11-20.md](MANUAL-TEST-RESULTS-2026-11-20.md). The table below is for the next run; fill it in then.
@@ -342,6 +358,7 @@ First run (owner only, 2026-10-28 to 2026-10-30): see [MANUAL-TEST-RESULTS-2026-
 | H1 to H6 | | |
 | I1 to I25 | | |
 | J1 to J11 | | |
+| P1 to P9 | | |
 | K1 to K14 | | |
 
 After the run, hand this table to the supervising session. It reads the audit log from the database (read-only) and checks that each action above left the expected `client.*`, `report.*`, `auth.*` and `authz.denied` rows, and none of them contains client text.
