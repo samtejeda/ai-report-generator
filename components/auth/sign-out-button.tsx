@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
+import { Note } from "@/components/ui/note";
 import { authClient } from "@/lib/auth/client";
 import { SIGN_IN_PATH } from "@/lib/auth/landing";
 import { SIGN_OUT_FAILED } from "@/lib/auth/login-messages";
@@ -13,7 +14,7 @@ export function SignOutButton() {
   return (
     <div className="flex flex-col gap-2">
       <Button
-        variant="outline"
+        variant="secondary"
         disabled={pending}
         onClick={async () => {
           // Ask BEFORE signing out: otherwise the person is signed out first and warned second.
@@ -46,9 +47,9 @@ export function SignOutButton() {
         {pending ? "Signing out…" : "Sign out"}
       </Button>
       {message ? (
-        <p role="alert" className="text-sm">
+        <Note tone="danger" role="alert">
           {message}
-        </p>
+        </Note>
       ) : null}
     </div>
   );

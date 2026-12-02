@@ -14,10 +14,12 @@ async function AccountDetails() {
   const { role } = await requireSession();
   return (
     <>
-      <p className="text-sm">You are signed in as {role}.</p>
+      <p>You are signed in as {role}.</p>
       <ChangePasswordForm />
       <BackupCodes />
-      <SignOutButton />
+      <div className="border-t border-border pt-card">
+        <SignOutButton />
+      </div>
     </>
   );
 }
@@ -26,7 +28,7 @@ async function AccountDetails() {
 export default function AccountPage() {
   return (
     <AuthCard title="Account" themeToggle={false}>
-      <Suspense fallback={<p className="text-sm">Loading…</p>}>
+      <Suspense fallback={<p className="text-muted-foreground">Loading…</p>}>
         <AccountDetails />
       </Suspense>
     </AuthCard>
