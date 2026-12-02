@@ -321,6 +321,25 @@ One in-page dialog replaced the browser's own box in nine places and the Clear n
 | K13 | In any row above with the **keyboard only** | Tab and Shift+Tab stay inside the dialog (never reach the page behind); Enter/Space on the focused button acts; after Cancel or Esc the focus returns to the button you pressed (K10: the Clear notes button) |
 | K14 | Leave a dialog open and press the browser's Back, then forward | No dialog is open when you return |
 
+## O. Report page, restyled (feat/restyle-report; not yet clicked through in a browser)
+
+The report page: status line, session notes, the section cards, review prompts, the conflict notice, the working state, download and finalize, and the four older dialogs now on the shared dialog. Nothing they do or say changed. Needs a draft report (real mode, with an endpoint set), a generated one, an errored one and a finalized one, the owner, an associate and an admin with a grant.
+
+| # | Do | Expect |
+|---|---|---|
+| O1 | Open the draft report as the owner on a desktop window | Serif title "Report", "Back to the client" link, "Status:" with a plain **draft** label, a **Session notes** card, then one card per section with a serif heading, a labelled text box and one solid **Save section**; below each box the quiet text and a **Generate** button; "Show history" is an underlined link-style button |
+| O2 | Type in a section box | A red-edged **Unsaved changes** label (words, not colour alone) appears beside the heading, a boxed note at the top lists the section with a link that jumps to its box; typing the text back removes both |
+| O3 | Open a section with model text and review flags | A muted "written by the model" line and an accent-edged **review** note with the prompts; saving the section removes the note |
+| O4 | Press **Generate** (real mode) | A quiet working panel with a pulsing dot and the words ("Generating...", "you can close this page"), Generate disabled, Save paused with its muted note; when it ends a boxed result line takes the cursor |
+| O5 | Cause a save conflict (save the same section in a second browser, then save in the first) | An amber boxed notice with the sentence, an underlined toggle to see theirs, **Save mine** (solid) and **Use theirs instead** (quiet) |
+| O6 | Generated report: the bottom card | One card holding **Download Word file** (quiet) and **Finalize report** (solid); status label **generated** |
+| O7 | Errored, generating and finalized reports | **error**: red label and a red-edged note; **generating**: amber label and a working panel; **finalized**: accent label, "(finalized <time>)" muted, no Save, no Finalize, the notes card read-only with the finalized sentence |
+| O8 | Admin with a grant | Same cards read-only: no Save, no Generate, no notes box, no Download, no Finalize |
+| O9 | The four dialogs: Generate with thin notes or edited text or unsaved text elsewhere; **Finalize** with unsaved text; **Download Word file** with unsaved text; click a nav link with unsaved text | Each is the same centred dialog as in K: Cancel-style safe button first, focused and main, Esc does the same, the other choice quiet and second; the unsaved sections are listed in red text with the sentence before them; after the safe choice the cursor lands in the notes box or first unsaved box (finalize and download: the first unsaved box; "Download anyway" leaves focus where it was) |
+| O10 | At **375 px** wide, everything above | No sideways scroll; cards have a 16 px page margin; boxes and buttons at least 44 px; dialogs fit with a 16 px margin; button rows wrap |
+| O11 | In **dark mode** | Dark cards with visible edges, readable status labels, review (accent edge), warning (amber) and error notes, red unsaved text readable, backdrop dims the page |
+| O12 | **Keyboard only** | Tab goes Back link, notes box, each section's box, Save, Generate, Show history, Download, Finalize; every focus shows a green ring; in a dialog Tab never leaves it and Esc is the safe choice |
+
 ## Results
 
 First run (owner only, 2026-10-28 to 2026-10-30): see [MANUAL-TEST-RESULTS-2026-10-28.md](MANUAL-TEST-RESULTS-2026-10-28.md). Second run, in progress: see [MANUAL-TEST-RESULTS-2026-11-20.md](MANUAL-TEST-RESULTS-2026-11-20.md). The table below is for the next run; fill it in then.
@@ -342,6 +361,7 @@ First run (owner only, 2026-10-28 to 2026-10-30): see [MANUAL-TEST-RESULTS-2026-
 | H1 to H6 | | |
 | I1 to I25 | | |
 | J1 to J11 | | |
+| O1 to O12 | | |
 | K1 to K14 | | |
 
 After the run, hand this table to the supervising session. It reads the audit log from the database (read-only) and checks that each action above left the expected `client.*`, `report.*`, `auth.*` and `authz.denied` rows, and none of them contains client text.
