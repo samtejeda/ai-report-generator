@@ -131,8 +131,6 @@ const NOT_YET_RESTYLED = [
   "components/admin/change-role-form.tsx",
   "components/admin/invitation-row.tsx",
   "components/admin/user-row.tsx",
-  "components/auth/backup-codes.tsx",
-  "components/auth/change-password-form.tsx",
   "components/reports/download-unsaved-dialog.tsx",
   "components/reports/finalize-blocked-dialog.tsx",
   "components/reports/generate-choice-dialog.tsx",
