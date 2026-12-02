@@ -1,10 +1,10 @@
 import { expect, vi } from "vitest";
-import { createHmac } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { Client, Pool } from "@neondatabase/serverless";
 import { drizzle, type NeonDatabase } from "drizzle-orm/neon-serverless";
 import * as schema from "@/lib/db/schema";
 import { withResolvedClientIp } from "./client-ip";
+import { totpCode } from "../../scripts/ci/totp.mjs";
 
 /**
  * Shared plumbing for the integration suites that call the REAL route modules with REAL sessions
@@ -33,20 +33,9 @@ export type Handler = (request: Request, ctx?: { params?: Promise<Record<string,
 export type Person = { label: string; userId: string; orgId: string; email: string; secret?: string; cookie: string };
 export type Reply = { status: number; text: string; json: Record<string, unknown> & { data?: unknown; error?: { code: string; message: string } }; headers: Headers; bytes: Uint8Array };
 
-// RFC 6238 TOTP, what an authenticator app does, so the sign-in is the real one.
-const B32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
-export function totpCode(secret: string, at = Date.now()): string {
-  let bits = "";
-  for (const ch of secret.replace(/=+$/, "")) bits += B32.indexOf(ch).toString(2).padStart(5, "0");
-  const key = Buffer.alloc(Math.floor(bits.length / 8));
-  for (let i = 0; i < key.length; i++) key[i] = parseInt(bits.slice(i * 8, i * 8 + 8), 2);
-  const counter = Buffer.alloc(8);
-  counter.writeBigUInt64BE(BigInt(Math.floor(at / 1000 / 30)));
-  const h = createHmac("sha1", key).update(counter).digest();
-  const off = h[h.length - 1] & 0xf;
-  const n = ((h[off] & 0x7f) << 24) | (h[off + 1] << 16) | (h[off + 2] << 8) | h[off + 3];
-  return String(n % 1_000_000).padStart(6, "0");
-}
+// RFC 6238 TOTP, what an authenticator app does, so the sign-in is the real one. One copy, shared with the
+// smoke test (scripts/ci/totp.mjs).
+export { totpCode };
 
 export async function startHarness(options: { appRole: string; authRole: string; secret: string }) {
   const ownerPool = new Pool({ connectionString: OWNER_URL });
