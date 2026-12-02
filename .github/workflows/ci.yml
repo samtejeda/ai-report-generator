@@ -14,7 +14,7 @@ on:
   workflow_dispatch:
 
 # Read-only token. The `checks` job needs no secrets and never touches Neon. Only the separate
-# `integration-tests` job below holds a database secret (a CI-only Neon project). `checks`,
+# `integration-tests` job below holds the Neon API secrets (a CI-only Neon project, one database branch per run). `checks`,
 # `dependency-review` and `integration` are the required checks on `main` (`integration` since 2026-10-27).
 permissions:
   contents: read
@@ -85,9 +85,8 @@ jobs:
   # `integration-tests` is the slow job (below). `integration` is the REQUIRED check: it reports success
   # within seconds when only documentation changed (a required check cannot be skipped by a path filter,
   # it would stay pending forever), and otherwise reports what `integration-tests` did.
-  # Why not one job: `integration-tests` waits in the `integration-db` concurrency group behind runs of 20
-  # to 25 min, and a newer waiting run replaces an older waiting one; a fast step inside that job would
-  # still sit in the queue.
+  # Why not one job: a docs-only PR must not wait for, or create, a database or install anything, and a
+  # path filter would leave the required check pending forever, so the required check always runs.
   #
   # Same-repo PRs only (never `pull_request_target`; fork and Dependabot PRs get no secrets, so all three
   # jobs are skipped for them as before, and GitHub counts a skipped required check as passing), plus the
@@ -133,19 +132,24 @@ jobs:
           echo "integration: $path"
           echo "### integration: $path" >> "$GITHUB_STEP_SUMMARY"
 
-  # Database integration suites against a CI-ONLY Neon project (synthetic data, its own owner
-  # password; it is NOT the dev project, whose owner login is shared by every branch in it).
-  # Every run starts by RESETTING that database (scripts/ci/reset-ci-database.mjs): migrations are
-  # forward-only and the project is shared, so without it a PR's migration would stay in the
-  # database after its run. The reset refuses any host except the allow-listed CI host
-  # (repository SECRET CI_DATABASE_HOST: the Actions log of this job is public and a secret is
-  # masked there, a plain variable would be printed in clear), then migrations are applied from
-  # scratch and checked against drizzle/.
-  # Safety: `pull_request` only (never `pull_request_target`), same-repo PRs only, Dependabot
-  # skipped (by the `integration-scope` condition, on purpose). On a same-repo PR, the nightly run or a
-  # manual run a missing secret FAILS the job instead of skipping it. The secrets are visible to the
-  # require, reset, migrate, verify and test steps only (the host to the require, reset and verify
-  # steps), never to `npm ci`.
+  # Database integration suites against a CI-ONLY Neon project (synthetic data; it is NOT the dev project,
+  # whose owner login is shared by every branch in it). EVERY RUN GETS ITS OWN DATABASE: a short-lived Neon
+  # branch `ci-run-<run id>-<attempt>` of that project (scripts/ci/neon-branch.mjs), created after `npm ci`,
+  # deleted at the end of the run by a step that always runs (also when the run fails or is cancelled), with a
+  # 3 hour expiry set by Neon as a backstop and an hourly sweep (.github/workflows/ci-neon-sweep.yml) for
+  # anything that still leaked. Runs of different PRs therefore proceed in parallel; a new push to the same
+  # PR cancels its older run (and that run's cleanup deletes its branch).
+  # The branch is a copy of the project's default branch, so the reset script still runs first (scripts/ci/
+  # reset-ci-database.mjs, unchanged): it drops everything the migrations create, and it still refuses any
+  # host that is not CI_DATABASE_HOST, which is now this run's OWN branch endpoint, taken from the create
+  # response and never a pooled host. Migrations are then applied from scratch and checked against drizzle/.
+  # Secrets (repository secrets NEON_API_KEY, a Neon PROJECT-SCOPED key for the CI project, and
+  # NEON_PROJECT_ID; the Actions log is public and a secret is masked there): visible to the settings check
+  # and the create and delete steps only, never to `npm ci` or the test steps. The database URL of the new
+  # branch is masked and handed to later steps through the job environment.
+  # Safety: `pull_request` only (never `pull_request_target`), same-repo PRs only, Dependabot skipped (by the
+  # `integration-scope` condition, on purpose). On a same-repo PR, the nightly run or a manual run a missing
+  # secret FAILS the job instead of skipping it.
   # Runs only when `integration-scope` says the PR changed more than documentation (or on the nightly and
   # manual runs). Its name is NOT the required check: `integration` below is.
   integration-tests:
@@ -159,21 +163,23 @@ jobs:
     timeout-minutes: 40
     permissions:
       contents: read
-    # One run at a time: the suites share one database. Never cancel one mid-run.
+    # One run per PR (or per ref for the nightly and manual runs): a new push cancels the older run of the
+    # same ref, whose cleanup step deletes its database branch. Different PRs run in parallel because each
+    # has its own database. (Was one global group `integration-db` while all runs shared one database.)
     concurrency:
-      group: integration-db
-      cancel-in-progress: false
+      group: integration-${{ github.event_name }}-${{ github.ref }}
+      cancel-in-progress: true
     steps:
       # Fail loudly, never skip: a required check that skipped would hide that nothing ran.
       # (Fork and Dependabot PRs never reach this step: `integration-scope` is skipped for them, so this job is too.)
       - name: Require the CI database settings
         env:
-          CI_DATABASE_URL: ${{ secrets.CI_DATABASE_URL }}
-          CI_DATABASE_HOST: ${{ secrets.CI_DATABASE_HOST }}
+          NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
+          NEON_PROJECT_ID: ${{ secrets.NEON_PROJECT_ID }}
         run: |
           missing=""
-          [ -n "$CI_DATABASE_URL" ] || missing="$missing secret CI_DATABASE_URL;"
-          [ -n "$CI_DATABASE_HOST" ] || missing="$missing secret CI_DATABASE_HOST;"
+          [ -n "$NEON_API_KEY" ] || missing="$missing secret NEON_API_KEY;"
+          [ -n "$NEON_PROJECT_ID" ] || missing="$missing secret NEON_PROJECT_ID;"
           if [ -n "$missing" ]; then
             echo "::error::The integration job cannot run, not set:$missing see docs/RUNBOOK.md (CI integration tests)."
             exit 1
@@ -195,25 +201,31 @@ jobs:
       - name: Install
         run: npm ci
 
-      # The database URL is set on these steps only (reset, migrate, verify, tests).
-      # Refuses to touch any host but the allow-listed CI host, and prints no URL, host or password.
-      - name: Reset the CI database
+      # This run's own database. Plain `fetch`, no package is imported, so only this step and the delete step
+      # below ever hold the Neon API key. Writes CI_DATABASE_URL and CI_DATABASE_HOST (masked) to the job
+      # environment; prints fixed messages only.
+      - name: Create this run's database branch
         env:
-          CI_DATABASE_URL: ${{ secrets.CI_DATABASE_URL }}
-          CI_DATABASE_HOST: ${{ secrets.CI_DATABASE_HOST }}
+          NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
+          NEON_PROJECT_ID: ${{ secrets.NEON_PROJECT_ID }}
+        run: node scripts/ci/neon-branch.mjs create
+
+      # Holds only the new branch's URL (from the job environment), not the API key.
+      - name: Wait for the new database to accept connections
+        run: node scripts/ci/neon-branch.mjs wait
+
+      # Refuses to touch any host but CI_DATABASE_HOST (this run's own branch), and prints no URL, host or password.
+      - name: Reset the CI database
         run: node scripts/ci/reset-ci-database.mjs reset
 
       # drizzle.config.ts reads DATABASE_URL_UNPOOLED.
       - name: Apply migrations to the CI database
         env:
-          DATABASE_URL_UNPOOLED: ${{ secrets.CI_DATABASE_URL }}
+          DATABASE_URL_UNPOOLED: ${{ env.CI_DATABASE_URL }}
         run: npm run db:migrate
 
       - name: Verify the database holds exactly this branch's migrations
         id: verify
-        env:
-          CI_DATABASE_URL: ${{ secrets.CI_DATABASE_URL }}
-          CI_DATABASE_HOST: ${{ secrets.CI_DATABASE_HOST }}
         run: node scripts/ci/reset-ci-database.mjs verify
 
       # The suites create their own login roles with this password. A new random one per run,
@@ -228,80 +240,90 @@ jobs:
       - name: Integration tests (database layer)
         if: ${{ !cancelled() && steps.verify.outcome == 'success' }}
         env:
-          TEST_DATABASE_URL: ${{ secrets.CI_DATABASE_URL }}
+          TEST_DATABASE_URL: ${{ env.CI_DATABASE_URL }}
         run: npx vitest run lib/db/integration.test.ts
 
       - name: Integration tests (authentication)
         if: ${{ !cancelled() && steps.verify.outcome == 'success' }}
         env:
-          TEST_DATABASE_URL: ${{ secrets.CI_DATABASE_URL }}
+          TEST_DATABASE_URL: ${{ env.CI_DATABASE_URL }}
         run: npx vitest run lib/auth/auth.integration.test.ts
 
       - name: Integration tests (authorization through the real routes)
         if: ${{ !cancelled() && steps.verify.outcome == 'success' }}
         env:
-          TEST_DATABASE_URL: ${{ secrets.CI_DATABASE_URL }}
+          TEST_DATABASE_URL: ${{ env.CI_DATABASE_URL }}
         run: npx vitest run lib/auth/authz.integration.test.ts
 
       - name: Integration tests (admin routes)
         if: ${{ !cancelled() && steps.verify.outcome == 'success' }}
         env:
-          TEST_DATABASE_URL: ${{ secrets.CI_DATABASE_URL }}
+          TEST_DATABASE_URL: ${{ env.CI_DATABASE_URL }}
         run: npx vitest run lib/auth/admin.integration.test.ts
 
       - name: Integration tests (client writes)
         if: ${{ !cancelled() && steps.verify.outcome == 'success' }}
         env:
-          TEST_DATABASE_URL: ${{ secrets.CI_DATABASE_URL }}
+          TEST_DATABASE_URL: ${{ env.CI_DATABASE_URL }}
         run: npx vitest run lib/auth/clients.integration.test.ts
 
       - name: Integration tests (report shell)
         if: ${{ !cancelled() && steps.verify.outcome == 'success' }}
         env:
-          TEST_DATABASE_URL: ${{ secrets.CI_DATABASE_URL }}
+          TEST_DATABASE_URL: ${{ env.CI_DATABASE_URL }}
         run: npx vitest run lib/auth/reports.integration.test.ts
 
       - name: Integration tests (section generation)
         if: ${{ !cancelled() && steps.verify.outcome == 'success' }}
         env:
-          TEST_DATABASE_URL: ${{ secrets.CI_DATABASE_URL }}
+          TEST_DATABASE_URL: ${{ env.CI_DATABASE_URL }}
         run: npx vitest run lib/auth/generation.integration.test.ts
 
       - name: Integration tests (real-mode section generation)
         if: ${{ !cancelled() && steps.verify.outcome == 'success' }}
         env:
-          TEST_DATABASE_URL: ${{ secrets.CI_DATABASE_URL }}
+          TEST_DATABASE_URL: ${{ env.CI_DATABASE_URL }}
         run: npx vitest run lib/auth/pipeline.integration.test.ts
 
       - name: Integration tests (regenerate a section)
         if: ${{ !cancelled() && steps.verify.outcome == 'success' }}
         env:
-          TEST_DATABASE_URL: ${{ secrets.CI_DATABASE_URL }}
+          TEST_DATABASE_URL: ${{ env.CI_DATABASE_URL }}
         run: npx vitest run lib/auth/regenerate.integration.test.ts
 
       - name: Integration tests (session notes)
         if: ${{ !cancelled() && steps.verify.outcome == 'success' }}
         env:
-          TEST_DATABASE_URL: ${{ secrets.CI_DATABASE_URL }}
+          TEST_DATABASE_URL: ${{ env.CI_DATABASE_URL }}
         run: npx vitest run lib/auth/notes.integration.test.ts
 
       - name: Integration tests (report state check)
         if: ${{ !cancelled() && steps.verify.outcome == 'success' }}
         env:
-          TEST_DATABASE_URL: ${{ secrets.CI_DATABASE_URL }}
+          TEST_DATABASE_URL: ${{ env.CI_DATABASE_URL }}
         run: npx vitest run lib/auth/state.integration.test.ts
 
       - name: Integration tests (report export)
         if: ${{ !cancelled() && steps.verify.outcome == 'success' }}
         env:
-          TEST_DATABASE_URL: ${{ secrets.CI_DATABASE_URL }}
+          TEST_DATABASE_URL: ${{ env.CI_DATABASE_URL }}
         run: npx vitest run lib/auth/export.integration.test.ts
 
       - name: Integration tests (invitations)
         if: ${{ !cancelled() && steps.verify.outcome == 'success' }}
         env:
-          TEST_DATABASE_URL: ${{ secrets.CI_DATABASE_URL }}
+          TEST_DATABASE_URL: ${{ env.CI_DATABASE_URL }}
         run: npx vitest run lib/auth/invitations.integration.test.ts
+
+      # ALWAYS runs: after a pass, a failure and a cancel (a cancelled job still gets its `always()` steps).
+      # Deletes this run's branch by name; a failure here is a warning, never a red job: the branch expires by
+      # itself after 3 hours and the hourly sweep deletes any `ci-run-*` branch older than 4 hours.
+      - name: Delete this run's database branch
+        if: ${{ always() }}
+        env:
+          NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
+          NEON_PROJECT_ID: ${{ secrets.NEON_PROJECT_ID }}
+        run: node scripts/ci/neon-branch.mjs delete
 
   # THE REQUIRED CHECK (keep the name `integration`). No secrets. Passes when `integration-scope` succeeded
   # and either the PR is documentation-only and `integration-tests` was skipped (the fast path: success in
