@@ -155,18 +155,19 @@ describe("a confirmation is only ever the person's own click", () => {
 
 describe("the dialog", () => {
   it("opens with the safe button focused, and Esc does what the safe button does", () => {
-    expect(dialog).toMatch(/dialog\.showModal\(\);\s*safeRef\.current\?\.focus\(\)/);
-    expect(dialog).toMatch(/onCancel=\{\(event\) => \{\s*event\.preventDefault\(\);\s*safe\(\);/);
+    // The behaviour is the shared Dialog's (pinned in components/ui/dialog.test.ts); this file hands it the safe button.
+    expect(dialog).toMatch(/initialFocus=\{safeRef\}/);
+    expect(dialog).toMatch(/onDismiss=\{safe\}/);
   });
-  it("the safe button comes first and the other choice is the second, outline button", () => {
+  it("the safe button comes first and the other choice is the second, quiet button", () => {
     expect(dialog.indexOf("{safeLabel}")).toBeGreaterThan(0);
     expect(dialog.indexOf("{safeLabel}")).toBeLessThan(dialog.indexOf("{otherLabel}"));
-    expect(dialog).toMatch(/variant="outline" onClick=\{onOther\}/);
+    expect(dialog).toMatch(/variant="secondary" onClick=\{onOther\}/);
   });
   it('"Add more notes" puts the cursor in the notes box and the unsaved choices in the first unsaved box, after the dialog closed', () => {
     expect(body(button, "function onSafe()")).toMatch(/document\.getElementById\(NOTES_BOX_ID\)\?\.focus\(\)/);
     expect(body(button, "function onSafe()")).toMatch(/focusSectionBox\(key\)/);
-    expect(dialog).toMatch(/dialog\.close\(\);\s*if \(safeChosen\.current\) latestAfter\.current\?\.\(\)/);
+    expect(dialog).toMatch(/if \(!safeChosen\.current\) return;\s*safeChosen\.current = false;\s*afterSafeClose\?\.\(\)/);
   });
 });
 
@@ -181,11 +182,11 @@ describe("while a run is in flight", () => {
     expect(body(button, "async function execute(run: Run)")).toMatch(/if \(!gen\.startRun\(\)\) return;/);
   });
   it("the working message is announced and has no progress bar", () => {
-    expect(button).toMatch(/<p role="status">\{generateWorkingStatus\(realMode\)\}<\/p>/);
+    expect(button).toMatch(/<WorkingState>\s*<p>\{generateWorkingStatus\(realMode\)\}<\/p>/); // WorkingState is a polite live region (role="status")
     expect(button).not.toMatch(/<progress|role="progressbar"/);
   });
   it("a success is announced and takes the cursor; a failure is an alert", () => {
     expect(button).toMatch(/resultRef\.current\?\.focus\(\)/);
-    expect(button).toMatch(/\{message \? <p role="alert">\{message\}<\/p> : null\}/);
+    expect(button).toMatch(/<Note tone="danger" role="alert">\s*\{message\}/);
   });
 });

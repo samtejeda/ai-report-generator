@@ -20,5 +20,17 @@ export function runSmoke(io: {
   isAlive?: () => boolean;
   finish?: () => Promise<{ logText: string; serverExit: { code: number | null; signal: string | null } | null }>;
   timeoutMs?: number;
+  warmUpTimeoutMs?: number;
+  clock?: () => number;
 }): Promise<{ exitCode: number; problems: string[]; results: { id: string; ok: boolean }[] }>;
+export const REQUEST_TIMEOUT_MS: number;
+export const WARMUP_TIMEOUT_MS: number;
+export function warmUp(io: {
+  base: string;
+  fetchImpl?: typeof fetch;
+  log: (line: string) => void;
+  label: string;
+  timeoutMs?: number;
+  clock?: () => number;
+}): Promise<{ status: number | null; ms: number }>;
 export function main(argv: string[]): Promise<number>;

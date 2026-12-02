@@ -20,7 +20,7 @@ import {
   scanServerLog,
   selectChecks,
 } from "./smoke-lib.mjs";
-import { runChecks, runSmoke } from "./smoke.mjs";
+import { REQUEST_TIMEOUT_MS, WARMUP_TIMEOUT_MS, runChecks, runSmoke, warmUp } from "./smoke.mjs";
 
 // No database, no network, no server: everything here runs in the required `checks` job.
 
@@ -260,7 +260,72 @@ describe("runSmoke with a fake fetch", () => {
     expect(r.problems).toEqual([]);
     expect(r.exitCode).toBe(0);
     expect(r.results.length).toBe(27);
-    expect(app.calls.length).toBe(27);
+    expect(app.calls.length).toBe(28); // the warm-up request plus the 27 checks
+  });
+  it("the warm-up is one GET /api/health BEFORE the first check, is not counted, and prints its time", async () => {
+    const lines: string[] = [];
+    const urls: string[] = [];
+    const app = fakeApp();
+    const spy = (async (u: unknown, init?: RequestInit) => {
+      urls.push(String(u));
+      return app.fetchImpl(u as string, init);
+    }) as typeof fetch;
+    let t = 1000;
+    const r = await run({ fetchImpl: spy, log: (l) => lines.push(l), clock: () => (t += 250) });
+    expect(urls[0]).toBe(`${ORIGIN}/api/health`);
+    expect(urls.length).toBe(28);
+    expect(r.results.length).toBe(27);
+    expect(lines.filter((l) => l.includes("warm-up")).length).toBe(1);
+    expect(lines.find((l) => l.includes("warm-up"))).toBe("smoke: warm-up GET /api/health -> 200 in 250 ms (not a check)");
+    expect(lines.findIndex((l) => l.includes("warm-up"))).toBeLessThan(lines.findIndex((l) => l.startsWith("PASS ")));
+    expect(lines.find((l) => l.includes("PASSED"))).toContain("27 of 27 checks ok");
+  });
+  it("a warm-up that gets no answer neither throws nor decides the verdict: the checks do", async () => {
+    const app = fakeApp();
+    let first = true;
+    const flaky = (async (u: unknown, init?: RequestInit) => {
+      if (first) {
+        first = false;
+        throw new Error("connection reset");
+      }
+      return app.fetchImpl(u as string, init);
+    }) as typeof fetch;
+    const lines: string[] = [];
+    const r = await run({ fetchImpl: flaky, log: (l) => lines.push(l) });
+    expect(r.exitCode).toBe(0);
+    expect(lines.find((l) => l.includes("warm-up"))).toMatch(/-> no response in \d+ ms \(not a check\)/);
+  });
+  it("a warm-up that answers 503 is not a failure by itself (the d2 check judges /api/health)", async () => {
+    const app = fakeApp();
+    let first = true;
+    const cold = (async (u: unknown, init?: RequestInit) => {
+      if (first) {
+        first = false;
+        return new Response("{}", { status: 503 });
+      }
+      return app.fetchImpl(u as string, init);
+    }) as typeof fetch;
+    const r = await run({ fetchImpl: cold });
+    expect(r.exitCode).toBe(0);
+  });
+  it("the warm-up default timeout is twice a check's (a cold Neon branch may need it), the checks keep 60 s", () => {
+    expect(REQUEST_TIMEOUT_MS).toBe(60_000);
+    expect(WARMUP_TIMEOUT_MS).toBe(120_000);
+  });
+  it("the warm-up has its own, longer timeout than a check", async () => {
+    const seen: number[] = [];
+    const app = fakeApp();
+    const spy = (async (u: unknown, init?: RequestInit) => {
+      seen.push(init?.signal ? 1 : 0);
+      return app.fetchImpl(u as string, init);
+    }) as typeof fetch;
+    const lines: string[] = [];
+    await warmUp({ base: ORIGIN, fetchImpl: spy, log: (l) => lines.push(l), label: "x", timeoutMs: 50 });
+    expect(seen).toEqual([1]);
+    const never = (async (_u: unknown, init?: RequestInit) =>
+      new Promise((_resolve, reject) => init?.signal?.addEventListener("abort", () => reject(new Error("aborted"))))) as typeof fetch;
+    const out = await warmUp({ base: ORIGIN, fetchImpl: never, log: (l) => lines.push(l), label: "x", timeoutMs: 20 });
+    expect(out.status).toBeNull();
   });
   it("exits non-zero when a fake fetch answers 500 to everything", async () => {
     const r = await run({ fetchImpl: fakeApp({ status: () => 500 }).fetchImpl });
@@ -298,7 +363,7 @@ describe("runSmoke with a fake fetch", () => {
   it("a request that never answers is a failed check, not a hang", async () => {
     const never = (async (_u: unknown, init?: RequestInit) =>
       new Promise((_resolve, reject) => init?.signal?.addEventListener("abort", () => reject(new Error("aborted"))))) as typeof fetch;
-    const r = await run({ fetchImpl: never, timeoutMs: 20, readOnly: true });
+    const r = await run({ fetchImpl: never, timeoutMs: 20, warmUpTimeoutMs: 20, readOnly: true });
     expect(r.exitCode).toBe(1);
     expect(r.problems).toContain("check_failed: d1 (no_response)");
   });

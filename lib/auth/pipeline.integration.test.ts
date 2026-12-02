@@ -246,6 +246,7 @@ describe.skipIf(!ENABLED)("real-mode section generation (three passes) through t
           { pass: "generate", model: "qwen3:8b", inputTokens: 100, outputTokens: 20, latencyMs: expect.any(Number), attempts: 1 },
         ],
         flags: [],
+        extractCached: false, // always recorded on a new real-mode row; true only when a stored extraction replaced the extract pass
         costUsd: 0,
       });
       expect((await reportRow(r.reportId)).status).toBe("generated");
