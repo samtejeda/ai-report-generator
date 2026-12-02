@@ -12,6 +12,7 @@ import {
   generateAnswerSchema,
   isUsableSectionText,
   orderFlags,
+  type ExtractAnswer,
   type ExtractField,
   type SectionFlag,
   type SectionResult,
@@ -83,6 +84,20 @@ export type PipelineOptions = {
    * (and stays if the model set it itself), and the outcome is `generated`.
    */
   proceedIfInsufficient?: boolean;
+  /**
+   * A stored extraction for these exact notes (the caller's cache; see extractionCacheKey in
+   * inference.ts). Untrusted until it parses with extractAnswerSchema: a valid one replaces the
+   * extract pass entirely (no model call, no `extract` entry in `passes`); anything else counts as a
+   * miss and the pass runs. The filter, `onProceed` and generate steps run as usual either way.
+   */
+  cachedExtraction?: unknown;
+  /**
+   * Awaited once, after a FRESH extract pass has been checked against extractAnswerSchema and never
+   * on a cache hit: where the caller stores the extraction. It gets its own copy of the validated
+   * value. Whatever it throws is swallowed (reported only as `extractCacheWriteFailed`), so a cache
+   * write can never fail a generation.
+   */
+  onExtracted?: (extracted: ExtractAnswer) => Promise<void>;
 };
 
 export type PipelineResult = {
@@ -96,6 +111,10 @@ export type PipelineResult = {
   missingFields: ExtractField[];
   /** One entry per pass that ran: model, tokens, latency, attempts. No client text. */
   passes: PassMetadata[];
+  /** True only when a valid `cachedExtraction` replaced the extract pass. */
+  extractCached: boolean;
+  /** True when `onExtracted` threw. A flag only: the error itself is dropped because it may carry content, and lib/ai never logs. */
+  extractCacheWriteFailed: boolean;
 };
 
 export async function runSectionPipeline(
@@ -118,6 +137,8 @@ export async function runSectionPipeline(
       methodologyPromptId: null,
       missingFields: [...EXTRACT_FIELDS],
       passes: [],
+      extractCached: false,
+      extractCacheWriteFailed: false,
     };
   }
 
@@ -164,27 +185,46 @@ export async function runSectionPipeline(
       methodologyPromptId: null,
       missingFields: filtered.data.missing_fields,
       passes,
+      extractCached: false,
+      extractCacheWriteFailed: false,
     };
   }
 
   // The filter said go (or the person confirmed): the caller's hook runs now, before any more model work. Its failure is not ours to reword.
   await deps.onProceed?.();
 
-  // 2. extract
-  const extracted = await runPass({
-    pass: "extract",
-    schema: extractAnswerSchema,
-    prompt: buildExtractPrompt({ notes }),
-    callModel: deps.callModel,
-    callTimeoutMs,
-    budget,
-  });
-  passes.push(extracted.meta);
+  // 2. extract, unless the caller holds a valid stored extraction for these notes (an invalid one is a miss).
+  const cachedParse = options.cachedExtraction === undefined ? undefined : extractAnswerSchema.safeParse(options.cachedExtraction);
+  const extractCached = cachedParse?.success === true;
+  let extractedData: ExtractAnswer;
+  let extractCacheWriteFailed = false;
+  if (cachedParse?.success) {
+    extractedData = cachedParse.data;
+  } else {
+    const extracted = await runPass({
+      pass: "extract",
+      schema: extractAnswerSchema,
+      prompt: buildExtractPrompt({ notes }),
+      callModel: deps.callModel,
+      callTimeoutMs,
+      budget,
+    });
+    passes.push(extracted.meta);
+    extractedData = extracted.data;
+    if (options.onExtracted) {
+      try {
+        // After validation only, and with a copy, so the hook cannot change what generate sees.
+        await options.onExtracted(structuredClone(extractedData));
+      } catch {
+        extractCacheWriteFailed = true;
+      }
+    }
+  }
 
   // RAG SEAM: per-request context. Empty today.
   let context;
   try {
-    context = boundContext(await (deps.retrieveContext ?? noContext)({ organizationId: ctx.organizationId, sectionKey, extracted: extracted.data }));
+    context = boundContext(await (deps.retrieveContext ?? noContext)({ organizationId: ctx.organizationId, sectionKey, extracted: extractedData }));
   } catch {
     throw new PipelineError("internal", "generate");
   }
@@ -193,7 +233,7 @@ export async function runSectionPipeline(
   const generated = await runPass({
     pass: "generate",
     schema: generateAnswerSchema,
-    prompt: buildGeneratePrompt({ methodology: loaded.methodology, section, extracted: extracted.data, context, confirmed }),
+    prompt: buildGeneratePrompt({ methodology: loaded.methodology, section, extracted: extractedData, context, confirmed }),
     // Text we are going to keep must pass the same rules as text a person may save (a normal run drops it instead).
     check: confirmed ? (a) => a.content.trim() === "" || isUsableSectionText(a.content) : undefined,
     callModel: deps.callModel,
@@ -218,6 +258,8 @@ export async function runSectionPipeline(
       methodologyPromptId: loaded.promptId,
       missingFields: thin ? filtered.data.missing_fields : [],
       passes,
+      extractCached,
+      extractCacheWriteFailed,
     };
   }
 
@@ -230,5 +272,7 @@ export async function runSectionPipeline(
     methodologyPromptId: loaded.promptId,
     missingFields: [],
     passes,
+    extractCached,
+    extractCacheWriteFailed,
   };
 }

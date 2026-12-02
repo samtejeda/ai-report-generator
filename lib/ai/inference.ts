@@ -1,5 +1,6 @@
 import { APICallError, generateText } from "ai";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
+import { createHash } from "node:crypto";
 import { getEnv } from "@/lib/env";
 import type { TenantContext } from "@/lib/db/tenant";
 import { InferenceError, PipelineError } from "./errors";
@@ -8,6 +9,8 @@ import { loadActivePrompt, loadPromptById } from "./prompt-loader";
 import type { ContextProvider } from "./pipeline/context";
 import type { LoadedMethodology } from "./pipeline/methodology";
 import type { ModelCall } from "./pipeline/passes";
+import { EXTRACT_PROMPT_VERSION } from "./pipeline/prompts";
+import type { ExtractAnswer } from "./pipeline/schemas";
 import { PIPELINE_BUDGET_MS, PIPELINE_CALL_TIMEOUT_MS, pipelineInputSchema, runSectionPipeline, type PipelineInput, type PipelineResult } from "./pipeline/pipeline";
 
 /**
@@ -30,6 +33,7 @@ export type InferenceMode = "stub" | "real";
 export { InferenceError, PipelineError, toGenerationFailure } from "./errors";
 export type { InferenceErrorCode, PipelineErrorCode } from "./errors";
 export type { PipelineInput, PipelineResult } from "./pipeline/pipeline";
+export type { ExtractAnswer } from "./pipeline/schemas";
 
 export type InferenceOptions = {
   /** Defaults to INFERENCE_MODE. Mainly for tests. */
@@ -190,6 +194,19 @@ export type PipelineRunOptions = {
    * input's template in the caller's practice. Needs exactly one template in the input.
    */
   methodologyPromptId?: string;
+  /**
+   * A stored extraction for these exact notes (key it with `extractionCacheKey`). A valid one
+   * replaces the extract pass: no model call and no `extract` entry in `passes`, `extractCached`
+   * true in the result. A value that does not validate is ignored (the pass runs). The filter,
+   * `onProceed` and generate steps run either way. See PipelineOptions.cachedExtraction.
+   */
+  cachedExtraction?: unknown;
+  /**
+   * Awaited once after a fresh, validated extract pass (never on a cache hit): where the caller
+   * stores the extraction. Its errors are swallowed and surface only as `extractCacheWriteFailed`
+   * in the result. See PipelineOptions.onExtracted.
+   */
+  onExtracted?: (extracted: ExtractAnswer) => Promise<void>;
   /** Test seams. Production leaves both unset: the methodology comes from the database, and nothing is retrieved yet. */
   loadMethodology?: (templateId: string, pinnedPromptId?: string) => Promise<LoadedMethodology>;
   retrieveContext?: ContextProvider;
@@ -259,6 +276,25 @@ export async function runPipeline(ctx: TenantContext, input: PipelineInput, opti
       budgetMs: options.budgetMs ?? PIPELINE_BUDGET_MS,
       callTimeoutMs: options.callTimeoutMs ?? PIPELINE_CALL_TIMEOUT_MS,
       proceedIfInsufficient: options.proceedIfInsufficient === true,
+      cachedExtraction: options.cachedExtraction,
+      onExtracted: options.onExtracted,
     },
   );
+}
+
+/**
+ * The key a caller stores an extraction under: SHA-256 (64 hex characters) of the notes, the extract
+ * prompt version and the model the extract pass uses, which is the WORKER role (PASS_ROLES in
+ * pipeline/passes.ts; the filter model is not involved), resolved with the practice's overrides
+ * exactly as the pass resolves it. Each part is length-prefixed, so no notes text can run into the
+ * next part and collide. The key reveals nothing about the notes and holds no text. An invalid
+ * model override throws (as resolveModel does), the same input `runPipeline` refuses.
+ */
+export function extractionCacheKey(notes: string, models?: ModelOverrides): string {
+  const hash = createHash("sha256");
+  for (const part of [notes, EXTRACT_PROMPT_VERSION, resolveModel("worker", models)]) {
+    hash.update(`${Buffer.byteLength(part, "utf8")}:`);
+    hash.update(part, "utf8");
+  }
+  return hash.digest("hex");
 }

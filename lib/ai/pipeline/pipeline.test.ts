@@ -585,3 +585,171 @@ describe("proceedIfInsufficient: the person accepted thin notes", () => {
     expect(t.model.requests).toHaveLength(0);
   });
 });
+
+describe("extraction cache hooks: cachedExtraction and onExtracted", () => {
+  const cached = { observations: ["SYNTHETIC CACHED OBSERVATION"], test_scores: [{ instrument: "Synthetic Test", name: "Synthetic Index", value: "100" }], quotes: [], family_context: [] };
+  const run = (t: ReturnType<typeof deps>, options = {}) => runSectionPipeline(t.deps, { organizationId: ORG }, input, options);
+
+  it("a valid cached extraction skips the extract call and its entry in passes, and generate works from it", async () => {
+    const t = deps([json(filterOk), json(generateOk)]);
+    const result = await run(t, { cachedExtraction: cached });
+
+    expect(t.model.requests.map((r) => r.role)).toEqual(["filter", "worker"]);
+    expect(t.model.requests).toHaveLength(2);
+    expect(t.model.requests.some((r) => r.system.startsWith("Task: extraction only"))).toBe(false);
+    expect(result.passes.map((p) => p.pass)).toEqual(["filter", "generate"]);
+    expect(result.extractCached).toBe(true);
+    expect(result.outcome).toBe("generated");
+    expect(t.model.requests[1].prompt).toContain("SYNTHETIC CACHED OBSERVATION");
+  });
+
+  it("a miss (nothing cached) runs the extract pass and reports extractCached false", async () => {
+    const t = deps([json(filterOk), json(extractOk), json(generateOk)]);
+    const result = await run(t);
+    expect(t.model.requests).toHaveLength(3);
+    expect(result.extractCached).toBe(false);
+    expect(result.passes.map((p) => p.pass)).toEqual(["filter", "extract", "generate"]);
+  });
+
+  it.each([
+    ["an object with a missing key", { observations: [] }],
+    ["an object with an extra key", { ...cached, note: "SYNTHETIC" }],
+    ["test_scores as an object", { ...cached, test_scores: {} }],
+    ["a string", "SYNTHETIC"],
+    ["null", null],
+  ])("an invalid cached value (%s) is a miss: the pass runs and the cached value is not used", async (_name, bad) => {
+    const t = deps([json(filterOk), json(extractOk), json(generateOk)]);
+    const result = await run(t, { cachedExtraction: bad });
+    expect(t.model.requests).toHaveLength(3);
+    expect(result.extractCached).toBe(false);
+    expect(result.passes.map((p) => p.pass)).toEqual(["filter", "extract", "generate"]);
+  });
+
+  it("onProceed still runs on a hit, after the filter and before generate", async () => {
+    const order: string[] = [];
+    const model = fakeModel([json(filterOk), json(generateOk)]);
+    const callModel: ModelCall = async (request) => {
+      order.push(request.role);
+      return model.callModel(request);
+    };
+    const onProceed = vi.fn(async () => {
+      order.push("proceed");
+    });
+    const t = deps([], { callModel, onProceed });
+    await run(t, { cachedExtraction: cached });
+    expect(onProceed).toHaveBeenCalledTimes(1);
+    expect(order).toEqual(["filter", "proceed", "worker"]);
+  });
+
+  it("a thin filter result still stops an unconfirmed run on a hit, with extractCached false", async () => {
+    const t = deps([json({ ...filterOk, sufficient: false, missing_fields: ["quotes"] })]);
+    const result = await run(t, { cachedExtraction: cached });
+    expect(result.outcome).toBe("insufficient_input");
+    expect(result.extractCached).toBe(false);
+    expect(t.model.requests).toHaveLength(1);
+  });
+
+  it("a confirmed thin run uses the hit too", async () => {
+    const t = deps([json({ ...filterOk, sufficient: false }), json({ content: "SYNTHETIC TEXT", flags: [] })]);
+    const result = await run(t, { cachedExtraction: cached, proceedIfInsufficient: true });
+    expect(result.outcome).toBe("generated");
+    expect(result.extractCached).toBe(true);
+    expect(result.passes.map((p) => p.pass)).toEqual(["filter", "generate"]);
+  });
+
+  it("empty notes make no call and report no cache use", async () => {
+    const t = deps([]);
+    const result = await runSectionPipeline(t.deps, { organizationId: ORG }, { ...input, notes: "" }, { cachedExtraction: cached });
+    expect(result.extractCached).toBe(false);
+    expect(t.model.requests).toHaveLength(0);
+  });
+
+  it("onExtracted is called once, after a fresh extract, with the validated value (and after the retry when the first answer was bad)", async () => {
+    const onExtracted = vi.fn(async (e: unknown) => void e);
+    const t = deps([json(filterOk), "not json", json(extractOk), json(generateOk)]);
+    const result = await run(t, { onExtracted });
+    expect(onExtracted).toHaveBeenCalledTimes(1);
+    expect(onExtracted).toHaveBeenCalledWith(extractOk);
+    expect(result.extractCacheWriteFailed).toBe(false);
+  });
+
+  it("onExtracted is not called when the extract answer never validates, and not on a hit", async () => {
+    const never = vi.fn(async () => {});
+    const bad = deps([json(filterOk), "not json", "still not json"]);
+    expect((await failure(run(bad, { onExtracted: never }))).code).toBe("invalid_output");
+    expect(never).not.toHaveBeenCalled();
+
+    const hit = vi.fn(async () => {});
+    const t = deps([json(filterOk), json(generateOk)]);
+    await run(t, { cachedExtraction: cached, onExtracted: hit });
+    expect(hit).not.toHaveBeenCalled();
+  });
+
+  it("onExtracted runs before generate and is awaited", async () => {
+    const order: string[] = [];
+    const model = fakeModel([json(filterOk), json(extractOk), json(generateOk)]);
+    const callModel: ModelCall = async (request) => {
+      order.push(`call:${request.role}`);
+      return model.callModel(request);
+    };
+    const onExtracted = async () => {
+      await new Promise((r) => setTimeout(r, 5));
+      order.push("stored");
+    };
+    await run(deps([], { callModel }), { onExtracted });
+    expect(order).toEqual(["call:filter", "call:worker", "stored", "call:worker"]);
+  });
+
+  it("a hook that changes its copy cannot change what generate sees", async () => {
+    const t = deps([json(filterOk), json(extractOk), json(generateOk)]);
+    await run(t, {
+      onExtracted: async (e: { observations: string[] }) => {
+        e.observations.push("MUTATED BY HOOK");
+      },
+    });
+    expect(t.model.requests[2].prompt).toContain("SYNTHETIC OBSERVATION");
+    expect(t.model.requests[2].prompt).not.toContain("MUTATED BY HOOK");
+  });
+
+  it("onExtracted throwing does not fail the run, is reported as a flag only, and nothing is logged", async () => {
+    const spies = (["log", "info", "warn", "error", "debug"] as const).map((m) => vi.spyOn(console, m).mockImplementation(() => {}));
+    try {
+      const onExtracted = vi.fn(async () => {
+        throw new Error("SYNTHETIC SECRET CACHE ERROR with SYNTHETIC OBSERVATION");
+      });
+      const t = deps([json(filterOk), json(extractOk), json(generateOk)]);
+      const result = await run(t, { onExtracted });
+      expect(onExtracted).toHaveBeenCalledTimes(1);
+      expect(result.outcome).toBe("generated");
+      expect(result.section.content).toBe("SYNTHETIC SECTION TEXT");
+      expect(result.extractCacheWriteFailed).toBe(true);
+      expect(JSON.stringify(result)).not.toContain("SYNTHETIC SECRET");
+      for (const spy of spies) expect(spy).not.toHaveBeenCalled();
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
+  });
+
+  it("a synchronous throw from the hook is swallowed the same way", async () => {
+    const t = deps([json(filterOk), json(extractOk), json(generateOk)]);
+    const result = await run(t, {
+      onExtracted: (() => {
+        throw new Error("SYNTHETIC");
+      }) as never,
+    });
+    expect(result.outcome).toBe("generated");
+    expect(result.extractCacheWriteFailed).toBe(true);
+  });
+
+  it("cached extraction content never appears in the result's metadata or in any log", async () => {
+    const spies = (["log", "info", "warn", "error", "debug"] as const).map((m) => vi.spyOn(console, m).mockImplementation(() => {}));
+    try {
+      const t = deps([json(filterOk), json(generateOk)]);
+      const result = await run(t, { cachedExtraction: cached });
+      expect(JSON.stringify(result.passes)).not.toContain("SYNTHETIC CACHED");
+      for (const spy of spies) expect(spy).not.toHaveBeenCalled();
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
+  });
+});
