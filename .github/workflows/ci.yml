@@ -4,22 +4,32 @@ on:
   pull_request:
   push:
     branches: [main]
+  # Nightly FULL integration run on main (07:17 UTC, about 02:17 US Eastern): `integration` no longer runs
+  # on a push to main (it already ran on the PR), so a break that only the database sees still shows up
+  # within a day. A failure opens or updates one issue (`nightly-alert` below). GitHub disables scheduled
+  # workflows after 60 days without repository activity.
+  schedule:
+    - cron: "17 7 * * *"
+  # Manual run of the full path (Actions tab, "Run workflow").
+  workflow_dispatch:
 
 # Read-only token. The `checks` job needs no secrets and never touches Neon. Only the separate
-# `integration` job below holds a database secret (a CI-only Neon project). Both are required checks
-# on `main` (`integration` since 2026-10-27).
+# `integration-tests` job below holds a database secret (a CI-only Neon project). `checks`,
+# `dependency-review` and `integration` are the required checks on `main` (`integration` since 2026-10-27).
 permissions:
   contents: read
 
-# A new push to the same PR cancels the stale run.
+# A new push to the same PR cancels the stale run. The event name is part of the key so the NIGHTLY run
+# (ref main) cannot be cancelled mid-run by a push to main: both would otherwise share `ci-refs/heads/main`.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   # Job name is the required status check on main: keep it `checks`.
   checks:
     name: checks
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -70,6 +80,59 @@ jobs:
           DATABASE_URL: postgresql://u:p@h/d
           NEXT_TELEMETRY_DISABLED: "1"
 
+  # ---- Database integration: three jobs, one required check -------------------------------------------
+  # `integration-scope` (seconds, no secrets, no queue) decides whether the database suites are needed.
+  # `integration-tests` is the slow job (below). `integration` is the REQUIRED check: it reports success
+  # within seconds when only documentation changed (a required check cannot be skipped by a path filter,
+  # it would stay pending forever), and otherwise reports what `integration-tests` did.
+  # Why not one job: `integration-tests` waits in the `integration-db` concurrency group behind runs of 20
+  # to 25 min, and a newer waiting run replaces an older waiting one; a fast step inside that job would
+  # still sit in the queue.
+  #
+  # Same-repo PRs only (never `pull_request_target`; fork and Dependabot PRs get no secrets, so all three
+  # jobs are skipped for them as before, and GitHub counts a skipped required check as passing), plus the
+  # nightly run and a manual run.
+
+  # Decides docs-only or full from the PR's merge commit (scripts/ci/changed-scope.mjs: how, and why a
+  # force-push or a rebase cannot fool it, is written there). Fails closed: any doubt is the full path; the
+  # nightly and manual runs are always the full path. Needs only git and Node (both on the runner).
+  # A PR that edits this workflow or that script decides its own scope, as a PR can already drop a job
+  # from this file; review and merge by Sam is the control.
+  integration-scope:
+    name: integration-scope
+    if: >-
+      github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      docs_only: ${{ steps.decide.outputs.docs_only }}
+      reason: ${{ steps.decide.outputs.reason }}
+    steps:
+      # The merge commit and both its parents (HEAD^1 is the base tip, HEAD^2 the PR head).
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+
+      # stdout is only `docs_only=` and `reason=` lines (appended to the step outputs); the one human line
+      # saying which path was taken goes to the log.
+      - name: Decide which path
+        id: decide
+        run: |
+          node scripts/ci/changed-scope.mjs "${{ github.event_name }}" > "$RUNNER_TEMP/scope.out"
+          cat "$RUNNER_TEMP/scope.out" >> "$GITHUB_OUTPUT"
+
+      - name: Say which path was taken
+        env:
+          DOCS_ONLY: ${{ steps.decide.outputs.docs_only }}
+          REASON: ${{ steps.decide.outputs.reason }}
+        run: |
+          if [ "$DOCS_ONLY" = "true" ]; then path="FAST PATH (documentation only): the database suites are skipped"; else path="FULL PATH (reason: $REASON): the database suites run"; fi
+          echo "integration: $path"
+          echo "### integration: $path" >> "$GITHUB_STEP_SUMMARY"
+
   # Database integration suites against a CI-ONLY Neon project (synthetic data, its own owner
   # password; it is NOT the dev project, whose owner login is shared by every branch in it).
   # Every run starts by RESETTING that database (scripts/ci/reset-ci-database.mjs): migrations are
@@ -78,17 +141,17 @@ jobs:
   # (repository SECRET CI_DATABASE_HOST: the Actions log of this job is public and a secret is
   # masked there, a plain variable would be printed in clear), then migrations are applied from
   # scratch and checked against drizzle/.
-  # Advisory: not a required check until Sam makes it one (PROGRESS.md).
   # Safety: `pull_request` only (never `pull_request_target`), same-repo PRs only, Dependabot
-  # skipped (by the job condition, on purpose). On a push to main or a same-repo PR a missing
-  # secret FAILS the job instead of skipping it. The secrets are visible to the require, reset,
-  # migrate, verify and test steps only (the host to the require, reset and verify steps), never
-  # to `npm ci`.
-  integration:
-    name: integration
-    if: >-
-      github.event_name == 'push' ||
-      (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
+  # skipped (by the `integration-scope` condition, on purpose). On a same-repo PR, the nightly run or a
+  # manual run a missing secret FAILS the job instead of skipping it. The secrets are visible to the
+  # require, reset, migrate, verify and test steps only (the host to the require, reset and verify
+  # steps), never to `npm ci`.
+  # Runs only when `integration-scope` says the PR changed more than documentation (or on the nightly and
+  # manual runs). Its name is NOT the required check: `integration` below is.
+  integration-tests:
+    name: integration-tests
+    needs: integration-scope
+    if: needs.integration-scope.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     # 40 min: the suites run one after another against one database and a full run now takes
     # 18 to 25 min (PR #109 was cancelled at 25m14s with ten suites passed). Past about 30 min
@@ -102,7 +165,7 @@ jobs:
       cancel-in-progress: false
     steps:
       # Fail loudly, never skip: a required check that skipped would hide that nothing ran.
-      # (Fork and Dependabot PRs never reach this step: the job condition above skips them.)
+      # (Fork and Dependabot PRs never reach this step: `integration-scope` is skipped for them, so this job is too.)
       - name: Require the CI database settings
         env:
           CI_DATABASE_URL: ${{ secrets.CI_DATABASE_URL }}
@@ -239,6 +302,76 @@ jobs:
         env:
           TEST_DATABASE_URL: ${{ secrets.CI_DATABASE_URL }}
         run: npx vitest run lib/auth/invitations.integration.test.ts
+
+  # THE REQUIRED CHECK (keep the name `integration`). No secrets. Passes when `integration-scope` succeeded
+  # and either the PR is documentation-only and `integration-tests` was skipped (the fast path: success in
+  # seconds), or `integration-tests` succeeded. Anything else fails, including a skipped `integration-tests`
+  # for any other reason. Same condition as `integration-scope`, so fork and Dependabot PRs show it skipped
+  # (counted as passing), exactly as before. `!cancelled()` so a stale run replaced by a newer push does
+  # not post a failure on the old commit.
+  integration:
+    name: integration
+    needs: [integration-scope, integration-tests]
+    if: >-
+      !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Report the result
+        env:
+          SCOPE: ${{ needs.integration-scope.result }}
+          DOCS_ONLY: ${{ needs.integration-scope.outputs.docs_only }}
+          TESTS: ${{ needs.integration-tests.result }}
+        run: |
+          if [ "$SCOPE" != "success" ]; then
+            echo "::error::integration-scope did not succeed ($SCOPE), so it is not known whether the database suites were needed"
+            exit 1
+          fi
+          if [ "$DOCS_ONLY" = "true" ]; then
+            if [ "$TESTS" != "skipped" ]; then
+              echo "::error::documentation-only change but integration-tests is $TESTS, expected skipped"
+              exit 1
+            fi
+            echo "integration: passed on the fast path (documentation only, database suites not needed)"
+            echo "### integration: passed on the fast path (documentation only)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            if [ "$TESTS" != "success" ]; then
+              echo "::error::integration-tests is $TESTS"
+              exit 1
+            fi
+            echo "integration: passed on the full path (database suites ran and passed)"
+            echo "### integration: passed on the full path" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  # Nightly only: a failed scheduled run opens (or adds a comment to) ONE issue, which notifies the
+  # repository's watchers. GitHub also emails whoever last edited the cron line. No secrets, uses the
+  # `gh` CLI that is on the runner, no third-party action. Needs Issues enabled on the repository.
+  nightly-alert:
+    name: nightly-alert
+    needs: integration
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Open or update the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="Nightly integration failed on main"
+          body="The scheduled full integration run on main failed: $RUN_URL. Open the run, find the red step, and see docs/RUNBOOK.md (CI integration tests). This issue is updated, not duplicated, while it stays open."
+          existing="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')"
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body "$body"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "$body"
+          fi
 
   # Reports added, removed and changed packages on the PR and fails on newly introduced
   # high-severity advisories. A separate job so the required `checks` job keeps its
