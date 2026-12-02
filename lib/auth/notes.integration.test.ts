@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { and, asc, eq, sql } from "drizzle-orm";
 import * as schema from "@/lib/db/schema";
+import { extractionCacheKey } from "@/lib/ai/inference";
 import { getEnv } from "@/lib/env";
 import { NOTES_SAVES_PER_MINUTE } from "@/lib/reports/notes-limits";
 import { seedReportTemplate, TEMPLATE_STRUCTURE } from "@/scripts/seed-report-template.mjs";
@@ -23,6 +24,9 @@ const BODY_MARK = "ZBODY-5521";
 const STORED = `${STORED_MARK} Synthetic stored notes: the child stayed seated for the whole task.`;
 const BODY = `${BODY_MARK} Synthetic notes sent in the request.`;
 const EXTRACTION_MARK = "ZEXTRACTION-9902";
+// What the scripted extract pass answers in the cache tests: raw derived content, it may live in report_notes only.
+const CACHED_MARK = "ZCACHED-7731";
+const OLD_CACHED_MARK = "ZOLDCACHED-8842";
 const MODEL_TEXT = "Zed generated section text 5512";
 const METH = "SYNTHMETH-NOTES fake methodology block";
 
@@ -144,7 +148,7 @@ describe.skipIf(!ENABLED)("session notes routes and generating from stored notes
   }
 
   /** What must not appear in an audit row, stored metadata, an error body or a console line. */
-  const NOTE_TEXT = [STORED_MARK, BODY_MARK, EXTRACTION_MARK, "stayed seated", "Synthetic notes sent", "SYNTHMETH", "fake-box", "ts.net"];
+  const NOTE_TEXT = [STORED_MARK, BODY_MARK, EXTRACTION_MARK, CACHED_MARK, OLD_CACHED_MARK, "stayed seated", "Synthetic notes sent", "SYNTHMETH", "fake-box", "ts.net"];
   const expectClean = (what: string, text: string) => {
     for (const needle of NOTE_TEXT) expect(text, `${what} must not contain ${needle}`).not.toContain(needle);
   };
@@ -591,6 +595,229 @@ describe.skipIf(!ENABLED)("session notes routes and generating from stored notes
       } finally {
         env.INFERENCE_MODE = "real";
       }
+    });
+  });
+  // ---------------------------------------------------------------------------------------
+  describe("the extraction cache (stored notes only)", () => {
+    let K: Practice;
+    const extractOf = (mark: string) => ({ observations: [mark], test_scores: [] as unknown[], quotes: [] as unknown[], family_context: [] as unknown[] });
+    const keyFor = (text: string, models: { worker?: string } = {}) => extractionCacheKey(text, models);
+    const sent = (i: number) => outbound[i].body.messages.map((m) => m.content).join("\n");
+    const sentAll = () => outbound.map((_, i) => sent(i)).join("\n");
+    const passNames = async (sectionId: string) => ((await versionRows(sectionId)).at(-1)!.llmMetadata as { passes: { pass: string }[] }).passes.map((p) => p.pass);
+    const metaOf = async (sectionId: string) => (await versionRows(sectionId)).at(-1)!.llmMetadata as { extractCached?: boolean };
+    const logged = () => consoleOut.filter((l) => l.includes("extract_cache_write_failed"));
+    /** Answers by which pass is asking, whatever the order (for calls that overlap). */
+    const byPass =
+      (extract: unknown, text = MODEL_TEXT): Plan =>
+      (call) => {
+        const system = call.body.messages.find((m) => m.role === "system")?.content ?? "";
+        if (system.includes("Task: classification only")) return answer(FILTER_OK)(call);
+        if (system.includes("Task: extraction only")) return answer(extract)(call);
+        return answer({ content: text, flags: [] })(call);
+      };
+    const flow = (mark = CACHED_MARK): Plan[] => [answer(FILTER_OK), answer(extractOf(mark)), answer({ content: MODEL_TEXT, flags: [] })];
+    const hit = (): Plan[] => [answer(FILTER_OK), answer({ content: MODEL_TEXT, flags: [] })];
+
+    beforeAll(async () => {
+      K = await makePractice("cache");
+      await assign(K.orgId, K.c1.id, K.assoc2, K.owner);
+    });
+
+    it("first generation: filter, extract, generate; the extraction is stored under the key for exactly these notes; GET says only that one exists; it appears nowhere else", async () => {
+      const r = await mkReport(K);
+      await put(K.owner, r.reportId, STORED);
+      script(...flow());
+      const res = await gen(K.owner, r.reportId, r.sections[0].id, {});
+      expect(res.status).toBe(200);
+      expect(outbound).toHaveLength(3);
+      const [row] = await noteRows(r.reportId);
+      expect(row.extracted).toEqual(extractOf(CACHED_MARK));
+      expect(row.extractedKey).toBe(keyFor(STORED));
+      expect((await metaOf(r.sections[0].id)).extractCached).toBe(false);
+      expect(await passNames(r.sections[0].id)).toEqual(["filter", "extract", "generate"]);
+      const read = await notes("GET", K.owner, r.reportId);
+      expect(read.json).toMatchObject({ data: { content: STORED, hasExtraction: true } });
+      expect(read.text).not.toContain(CACHED_MARK);
+      expect(res.text).not.toContain(CACHED_MARK);
+      expectClean("audit log", JSON.stringify(await allAudit(K.orgId)));
+      expectClean("llm_metadata", JSON.stringify((await versionRows(r.sections[0].id)).map((v) => v.llmMetadata)));
+      expectClean("console", consoleOut.join("\n"));
+    });
+
+    it("a second generation on the same notes (a regenerate) skips the extract pass: two calls, extractCached true, no extract entry, and the cached fields do reach the generate prompt", async () => {
+      const r = await mkReport(K);
+      await put(K.owner, r.reportId, STORED);
+      script(...flow());
+      await gen(K.owner, r.reportId, r.sections[0].id, {});
+      outbound.length = 0;
+      script(...hit());
+      const res = await gen(K.owner, r.reportId, r.sections[0].id, { baseVersion: 1 });
+      expect(res.json.data).toMatchObject({ outcome: "generated", section: { version: 2, editType: "ai_regenerated_section" } });
+      expect(outbound).toHaveLength(2);
+      expect(sent(0)).toContain(STORED_MARK); // the filter still reads the notes
+      expect(sent(1)).toContain(CACHED_MARK); // generate is built from the cached extraction
+      expect((await metaOf(r.sections[0].id)).extractCached).toBe(true);
+      expect(await passNames(r.sections[0].id)).toEqual(["filter", "generate"]);
+      expectClean("audit log", JSON.stringify(await allAudit(K.orgId)));
+      expectClean("llm_metadata", JSON.stringify((await versionRows(r.sections[0].id)).map((v) => v.llmMetadata)));
+      expectClean("console", consoleOut.join("\n"));
+    });
+
+    it("the same text saved again keeps the cache (a hit); different text clears it and the next run extracts again under the new key", async () => {
+      const r = await mkReport(K);
+      await put(K.assoc, r.reportId, STORED);
+      script(...flow());
+      await gen(K.assoc, r.reportId, r.sections[0].id, {});
+      await put(K.assoc, r.reportId, STORED); // identical: nothing written
+      expect((await noteRows(r.reportId))[0].extractedKey).toBe(keyFor(STORED));
+      outbound.length = 0;
+      script(...hit());
+      expect((await gen(K.assoc, r.reportId, r.sections[1].id, {})).status).toBe(200);
+      expect(outbound).toHaveLength(2);
+
+      const changed = `${STORED} Added later.`;
+      await put(K.assoc, r.reportId, changed);
+      expect((await noteRows(r.reportId))[0]).toMatchObject({ extracted: null, extractedKey: null }); // the database trigger
+      outbound.length = 0;
+      script(...flow(OLD_CACHED_MARK));
+      expect((await gen(K.assoc, r.reportId, r.sections[2].id, {})).status).toBe(200);
+      expect(outbound).toHaveLength(3);
+      expect((await noteRows(r.reportId))[0]).toMatchObject({ extracted: extractOf(OLD_CACHED_MARK), extractedKey: keyFor(changed) });
+    });
+
+    it("a stale key is a miss, never used: a key from another prompt version (tampered) and a changed worker model both extract again and replace the stored key", async () => {
+      const r = await mkReport(K);
+      await put(K.assoc2, r.reportId, STORED);
+      await h.owner.update(schema.reportNotes).set({ extracted: extractOf(OLD_CACHED_MARK), extractedKey: "b".repeat(64) }).where(eq(schema.reportNotes.reportId, r.reportId));
+      script(...flow());
+      expect((await gen(K.assoc2, r.reportId, r.sections[0].id, {})).status).toBe(200);
+      expect(outbound).toHaveLength(3);
+      expect(sentAll()).not.toContain(OLD_CACHED_MARK); // the stale extraction never reached the model
+      expect((await noteRows(r.reportId))[0]).toMatchObject({ extracted: extractOf(CACHED_MARK), extractedKey: keyFor(STORED) });
+
+      // The practice moves to another worker model: the key for the same notes differs.
+      await h.owner.update(schema.organizations).set({ modelConfig: { worker: "qwen3:4b" } }).where(eq(schema.organizations.id, K.orgId));
+      try {
+        expect(keyFor(STORED, { worker: "qwen3:4b" })).not.toBe(keyFor(STORED));
+        outbound.length = 0;
+        script(...flow(OLD_CACHED_MARK));
+        expect((await gen(K.assoc2, r.reportId, r.sections[1].id, {})).status).toBe(200);
+        expect(outbound).toHaveLength(3);
+        expect((await noteRows(r.reportId))[0]).toMatchObject({ extracted: extractOf(OLD_CACHED_MARK), extractedKey: keyFor(STORED, { worker: "qwen3:4b" }) });
+      } finally {
+        await h.owner.update(schema.organizations).set({ modelConfig: {} }).where(eq(schema.organizations.id, K.orgId));
+      }
+    });
+
+    it("a stored value that does not parse, even under the right key, is a miss: the run extracts and overwrites it", async () => {
+      const r = await mkReport(K);
+      await put(K.owner, r.reportId, STORED);
+      await h.owner.update(schema.reportNotes).set({ extracted: { observations: "not a list", surprise: OLD_CACHED_MARK }, extractedKey: keyFor(STORED) }).where(eq(schema.reportNotes.reportId, r.reportId));
+      script(...flow());
+      expect((await gen(K.owner, r.reportId, r.sections[0].id, {})).status).toBe(200);
+      expect(outbound).toHaveLength(3);
+      expect(sentAll()).not.toContain(OLD_CACHED_MARK);
+      expect((await metaOf(r.sections[0].id)).extractCached).toBe(false);
+      expect((await noteRows(r.reportId))[0]).toMatchObject({ extracted: extractOf(CACHED_MARK), extractedKey: keyFor(STORED) });
+    });
+
+    it("notes changed or cleared while the model works: the run still succeeds, nothing is attached to text it was not made from, and no failure is logged", async () => {
+      const edited = `${STORED} Edited during the run.`;
+      const a = await mkReport(K);
+      await put(K.assoc, a.reportId, STORED);
+      script(answer(FILTER_OK), async (call) => {
+        await put(K.assoc, a.reportId, edited); // the person types while the extract pass runs
+        return answer(extractOf(CACHED_MARK))(call);
+      }, answer({ content: MODEL_TEXT, flags: [] }));
+      expect((await gen(K.assoc, a.reportId, a.sections[0].id, {})).status).toBe(200);
+      expect((await noteRows(a.reportId))[0]).toMatchObject({ content: edited, extracted: null, extractedKey: null });
+
+      const b = await mkReport(K);
+      await put(K.assoc, b.reportId, STORED);
+      script(answer(FILTER_OK), async (call) => {
+        await notes("DELETE", K.assoc, b.reportId); // or clears the box
+        return answer(extractOf(CACHED_MARK))(call);
+      }, answer({ content: MODEL_TEXT, flags: [] }));
+      expect((await gen(K.assoc, b.reportId, b.sections[0].id, {})).status).toBe(200);
+      expect(await noteRows(b.reportId)).toHaveLength(0);
+      expect(logged()).toHaveLength(0);
+      expectClean("console", consoleOut.join("\n"));
+    });
+
+    it("two generations at once on one report: one is refused at the claim, only one extract call is made and one extraction is stored", async () => {
+      const r = await mkReport(K);
+      await put(K.assoc2, r.reportId, STORED);
+      script(byPass(extractOf(CACHED_MARK)), byPass(extractOf(CACHED_MARK)), byPass(extractOf(CACHED_MARK)), byPass(extractOf(CACHED_MARK)), byPass(extractOf(CACHED_MARK)), byPass(extractOf(CACHED_MARK)));
+      const [x, y] = await Promise.all([gen(K.assoc2, r.reportId, r.sections[0].id, {}), gen(K.assoc2, r.reportId, r.sections[1].id, {})]);
+      expect([x.status, y.status].sort()).toEqual([200, 409]);
+      const extracts = outbound.filter((c) => (c.body.messages.find((m) => m.role === "system")?.content ?? "").includes("Task: extraction only"));
+      expect(extracts).toHaveLength(1);
+      const rows = await noteRows(r.reportId);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ extracted: extractOf(CACHED_MARK), extractedKey: keyFor(STORED) });
+      expect(logged()).toHaveLength(0);
+    });
+
+    it("a cache write that fails does not fail the generation: the section is stored, one fixed event is logged with a closed reason and no text, and nothing is cached", async () => {
+      const r = await mkReport(K);
+      await put(K.owner, r.reportId, STORED);
+      await h.owner.execute(sql`create or replace function synth_cache_fail() returns trigger language plpgsql as $$ begin raise exception 'synthetic cache failure ZSTORED-4410'; end $$`);
+      await h.owner.execute(sql`create trigger synth_cache_fail before update on report_notes for each row when (new.extracted is distinct from old.extracted) execute function synth_cache_fail()`);
+      try {
+        script(...flow());
+        const res = await gen(K.owner, r.reportId, r.sections[0].id, {});
+        expect(res.status).toBe(200);
+        expect(res.json.data).toMatchObject({ outcome: "generated", section: { text: MODEL_TEXT } });
+        expect((await versionRows(r.sections[0].id)).length).toBe(1);
+      } finally {
+        await h.owner.execute(sql`drop trigger if exists synth_cache_fail on report_notes`);
+        await h.owner.execute(sql`drop function if exists synth_cache_fail()`);
+      }
+      expect((await noteRows(r.reportId))[0]).toMatchObject({ extracted: null, extractedKey: null });
+      expect(logged()).toEqual([JSON.stringify({ event: "extract_cache_write_failed", reason: "store_error" })]);
+      expectClean("console", consoleOut.join("\n"));
+      expectClean("audit log", JSON.stringify(await allAudit(K.orgId)));
+    });
+
+    it("notes sent in the body neither read nor write the cache: a valid stored extraction is not used and stays as it was", async () => {
+      const r = await mkReport(K);
+      await put(K.owner, r.reportId, STORED);
+      await h.owner.update(schema.reportNotes).set({ extracted: extractOf(OLD_CACHED_MARK), extractedKey: keyFor(STORED) }).where(eq(schema.reportNotes.reportId, r.reportId));
+      script(...flow());
+      expect((await gen(K.owner, r.reportId, r.sections[0].id, { notes: STORED })).status).toBe(200); // even identical text
+      expect(outbound).toHaveLength(3);
+      expect(sentAll()).not.toContain(OLD_CACHED_MARK);
+      expect((await metaOf(r.sections[0].id)).extractCached).toBe(false);
+      expect((await noteRows(r.reportId))[0]).toMatchObject({ content: STORED, extracted: extractOf(OLD_CACHED_MARK), extractedKey: keyFor(STORED) });
+    });
+
+    it("thin notes without confirm run only the filter and write nothing; the confirmed call extracts and stores", async () => {
+      const r = await mkReport(K);
+      await put(K.assoc, r.reportId, STORED);
+      script(answer({ ...FILTER_OK, sufficient: false, missing_fields: ["observations"] }));
+      const warn = await gen(K.assoc, r.reportId, r.sections[0].id, {});
+      expect(warn.json.data).toMatchObject({ outcome: "needs_confirmation" });
+      expect(outbound).toHaveLength(1);
+      expect((await noteRows(r.reportId))[0]).toMatchObject({ extracted: null, extractedKey: null });
+      outbound.length = 0;
+      script(answer({ ...FILTER_OK, sufficient: false, missing_fields: ["observations"] }), answer(extractOf(CACHED_MARK)), answer({ content: "Some text. [Please provide]", flags: ["insufficient_input"] }));
+      expect((await gen(K.assoc, r.reportId, r.sections[0].id, { confirm: true })).status).toBe(200);
+      expect(outbound).toHaveLength(3);
+      expect((await noteRows(r.reportId))[0]).toMatchObject({ extracted: extractOf(CACHED_MARK), extractedKey: keyFor(STORED) });
+    });
+
+    it("a failed generate after the extract keeps the extraction: the retry skips the extract pass", async () => {
+      const r = await mkReport(K);
+      await put(K.owner, r.reportId, STORED);
+      script(answer(FILTER_OK), answer(extractOf(CACHED_MARK)), reply("not json"), reply("still not json"));
+      const bad = await gen(K.owner, r.reportId, r.sections[0].id, {});
+      expect(bad.status).toBeGreaterThanOrEqual(500);
+      expect((await noteRows(r.reportId))[0].extractedKey).toBe(keyFor(STORED));
+      outbound.length = 0;
+      script(...hit());
+      expect((await gen(K.owner, r.reportId, r.sections[0].id, {})).status).toBe(200);
+      expect(outbound).toHaveLength(2);
     });
   });
 });
