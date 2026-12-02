@@ -94,7 +94,10 @@ edge of a card or a note. Nothing depends on them. A warning always says what it
 | `WorkingState` | A polite live region with a quiet pulsing dot. No progress bar. |
 | `ThemeToggle` | One cycling button, text "Theme: system / light / dark" (its visible text is its name). |
 
-Planned with the screens: one shared native dialog (`Dialog`, `ConfirmDialog`).
+| `Dialog` | The one shared modal: a native `<dialog>` opened with `showModal()` (focus held inside, page behind inert). Esc calls `onDismiss`; the safe button (`initialFocus`) has the focus on open. Content exists only while open. |
+| `ConfirmDialog`, `useConfirm` | A question with Cancel (first, focused, and what Esc does) and one confirm button (destructive variant for a destructive question, the main button otherwise). `useConfirm(CONFIRM.x)` gives a call site `ask(run)`, `close()` and the `dialog` to render. The words live in `lib/ui/confirm-messages.ts`. |
+
+The older native dialogs in `components/reports/` (thin notes, finalize-blocked, download-unsaved) move onto `Dialog` with the report page's restyle.
 
 ## Do
 
