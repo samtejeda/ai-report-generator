@@ -3,9 +3,11 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
+import { useConfirm } from "@/components/ui/use-confirm";
 import { callAdminApi } from "@/lib/admin/api-call";
 import { INVITE_RESENT_MESSAGE, INVITE_REVOKED_MESSAGE } from "@/lib/admin/invitation-view";
 import { adminErrorMessage } from "@/lib/admin/messages";
+import { CONFIRM } from "@/lib/ui/confirm-messages";
 import { useResetWhenHidden } from "@/lib/ui/reset-when-hidden";
 
 // Owner only: Resend (a new link and a fresh 7 days; the old link stops working) and Revoke (the link
@@ -17,11 +19,13 @@ export function InvitationActions({ id, email }: { id: string; email: string }) 
   const [message, setMessage] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
+  const confirm = useConfirm(CONFIRM.revokeInvitation, { destructive: true });
 
   // Next keeps this page alive and hidden and restores its state: no stale confirmation or error.
   useResetWhenHidden(() => {
     setMessage(null);
     setStatus(null);
+    confirm.close();
   });
 
   async function run(action: "resend_invitation" | "revoke_invitation") {
@@ -37,8 +41,7 @@ export function InvitationActions({ id, email }: { id: string; email: string }) 
   }
 
   function onRevoke() {
-    if (!window.confirm("Revoke this invitation? Its link stops working at once.")) return;
-    void run("revoke_invitation");
+    confirm.ask(() => void run("revoke_invitation"));
   }
 
   return (
@@ -51,6 +54,7 @@ export function InvitationActions({ id, email }: { id: string; email: string }) 
           Revoke
         </Button>
       </div>
+      {confirm.dialog}
       {message ? <p role="alert">{message}</p> : null}
       {status ? <p role="status">{status}</p> : null}
     </div>

@@ -1,16 +1,20 @@
 "use client";
 
-import { useId, useRef, useState } from "react";
+import { useId, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { Note } from "@/components/ui/note";
+import { useConfirm } from "@/components/ui/use-confirm";
 import { fieldDescribedBy, textareaClass } from "@/components/ui/field";
-import { GenerateChoiceDialog } from "@/components/reports/generate-choice-dialog";
 import { useGeneration } from "@/components/reports/generation-context";
 import { NOTES_BOX_ID } from "@/lib/reports/generate-flow";
 import { MAX_NOTES_CHARS } from "@/lib/reports/generation-limits";
 import { NOTES_CLEAR_BUTTON, NOTES_FINALIZED_NOTE, NOTES_HEADING, NOTES_HELP } from "@/lib/reports/generate-messages";
 import { NOTES_CLEAR_BODY, NOTES_CLEAR_FAILED, NOTES_CLEAR_HEADING, NOTES_CLEAR_KEEP_BUTTON, notesStatusText } from "@/lib/reports/notes-messages";
+import type { ConfirmText } from "@/lib/ui/confirm-messages";
 import { useResetWhenHidden } from "@/lib/ui/reset-when-hidden";
+
+// The question before Clear notes: the same words as before, now in the shared dialog.
+const CLEAR_NOTES_CONFIRM: ConfirmText = { heading: NOTES_CLEAR_HEADING, body: NOTES_CLEAR_BODY, confirm: NOTES_CLEAR_BUTTON, cancel: NOTES_CLEAR_KEEP_BUTTON };
 
 // The one session-notes box for the whole report (real mode). The notes are stored on the server
 // and saved by themselves while the person types (components/reports/generation-context.tsx and
@@ -21,19 +25,19 @@ import { useResetWhenHidden } from "@/lib/ui/reset-when-hidden";
 // On a finalized report it is read-only and empty: the server keeps no notes for it.
 export function GenerateNotesBox({ finalized = false }: { finalized?: boolean }) {
   const { notes, notesView, setNotes, clearNotes, running } = useGeneration();
-  const [confirming, setConfirming] = useState(false);
   const headingId = useId();
   const clearRef = useRef<HTMLButtonElement>(null);
+  // Cancel and Esc put the cursor back on the Clear notes button, as before.
+  const confirm = useConfirm(CLEAR_NOTES_CONFIRM, { destructive: true, afterCancelClose: () => clearRef.current?.focus() });
   const statusId = `${NOTES_BOX_ID}-status`;
   // The question is a message, not a draft: let go of it when Next hides the page.
-  useResetWhenHidden(() => setConfirming(false));
+  useResetWhenHidden(confirm.close);
 
   const closed = finalized || notesView.status === "closed";
   const readOnly = closed || running || !notesView.loaded || notesView.clearing;
   const status = closed ? NOTES_FINALIZED_NOTE : notesStatusText(notesView);
 
   async function clear() {
-    setConfirming(false);
     const result = await clearNotes();
     if (result.ok) document.getElementById(NOTES_BOX_ID)?.focus();
   }
@@ -67,22 +71,12 @@ export function GenerateNotesBox({ finalized = false }: { finalized?: boolean })
       ) : null}
       {finalized ? null : (
         <div>
-          <Button ref={clearRef} type="button" variant="secondary" onClick={() => setConfirming(true)} disabled={readOnly || (!notesView.hasStored && notes.length === 0)}>
+          <Button ref={clearRef} type="button" variant="secondary" onClick={() => confirm.ask(() => void clear())} disabled={readOnly || (!notesView.hasStored && notes.length === 0)}>
             {NOTES_CLEAR_BUTTON}
           </Button>
         </div>
       )}
-      <GenerateChoiceDialog
-        open={confirming}
-        heading={NOTES_CLEAR_HEADING}
-        safeLabel={NOTES_CLEAR_KEEP_BUTTON}
-        onSafe={() => setConfirming(false)}
-        otherLabel={NOTES_CLEAR_BUTTON}
-        onOther={() => void clear()}
-        afterSafeClose={() => clearRef.current?.focus()}
-      >
-        <p>{NOTES_CLEAR_BODY}</p>
-      </GenerateChoiceDialog>
+      {confirm.dialog}
     </section>
   );
 }
