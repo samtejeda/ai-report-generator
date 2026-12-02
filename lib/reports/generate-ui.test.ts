@@ -100,8 +100,10 @@ describe("leaving the page keeps the notes (Next's hidden page flushes them; the
   });
   it("the notes are dropped locally only when the report is finalized (the database deleted them), and by a confirmed Clear notes", () => {
     expect(provider).toMatch(/if \(realMode && finalized\) notes\.discard\(\)/);
-    expect(box).toMatch(/onClick=\{\(\) => setConfirming\(true\)\}/);
-    expect(box).toMatch(/onOther=\{\(\) => void clear\(\)\}/);
+    // Pressing Clear notes only asks; the delete runs from the shared dialog's confirm button, and Cancel or Esc run nothing.
+    expect(box).toMatch(/onClick=\{\(\) => confirm\.ask\(\(\) => void clear\(\)\)\}/);
+    expect(box).toMatch(/useConfirm\(CLEAR_NOTES_CONFIRM, \{ destructive: true, afterCancelClose: \(\) => clearRef\.current\?\.focus\(\) \}\)/);
+    expect(box).not.toMatch(/GenerateChoiceDialog/);
     expect(box).not.toMatch(/window\.confirm|[^.\w]confirm\(/);
   });
   it("the one leave warning exists only while typed text is not stored, and stays out of the unsaved-changes store", () => {

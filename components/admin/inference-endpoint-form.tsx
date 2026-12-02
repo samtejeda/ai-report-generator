@@ -5,8 +5,10 @@ import { useState, type FormEvent } from "react";
 import { SignOutButton } from "@/components/auth/sign-out-button";
 import { fieldClass } from "@/components/auth/auth-card";
 import { Button } from "@/components/ui/button";
+import { useConfirm } from "@/components/ui/use-confirm";
 import { callAdminApi } from "@/lib/admin/api-call";
 import { adminErrorMessage, needsReauth } from "@/lib/admin/messages";
+import { CONFIRM } from "@/lib/ui/confirm-messages";
 import { useResetWhenHidden } from "@/lib/ui/reset-when-hidden";
 
 // Owner only; the server checks the role, the allow-list (Tailscale hosts only) and that the
@@ -19,6 +21,7 @@ export function InferenceEndpointForm({ current }: { current: string | null }) {
   const [saved, setSaved] = useState<string | null>(null);
   const [reauth, setReauth] = useState(false);
   const [pending, setPending] = useState(false);
+  const confirm = useConfirm(CONFIRM.clearEndpoint, { destructive: true });
 
   // Next keeps this page alive and hidden and restores its state: do not come back to a stale "saved" line, error or re-sign-in prompt.
   // The address in the box is kept.
@@ -26,6 +29,7 @@ export function InferenceEndpointForm({ current }: { current: string | null }) {
     setMessage(null);
     setSaved(null);
     setReauth(false);
+    confirm.close();
   });
 
   async function send(endpoint: string | null) {
@@ -53,8 +57,7 @@ export function InferenceEndpointForm({ current }: { current: string | null }) {
   }
 
   function onClear() {
-    if (!window.confirm("Clear the inference endpoint for this practice?")) return;
-    void send(null);
+    confirm.ask(() => void send(null));
   }
 
   return (
@@ -88,6 +91,7 @@ export function InferenceEndpointForm({ current }: { current: string | null }) {
           Clear
         </Button>
       </div>
+      {confirm.dialog}
     </form>
   );
 }

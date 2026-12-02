@@ -5,7 +5,9 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { FinalizeBlockedDialog } from "@/components/reports/finalize-blocked-dialog";
 import { useGenerationRunning } from "@/components/reports/generation-context";
+import { useConfirm } from "@/components/ui/use-confirm";
 import { checkBeforeFinalize } from "@/lib/reports/finalize-check";
+import { CONFIRM } from "@/lib/ui/confirm-messages";
 import { unsavedStore } from "@/lib/ui/unsaved-store";
 import { useResetWhenHidden } from "@/lib/ui/reset-when-hidden";
 
@@ -17,10 +19,12 @@ export function FinalizeButton({ reportId }: { reportId: string }) {
   // The route refuses a finalize while a generation is running; do not offer it.
   const generationRunning = useGenerationRunning();
   const [blocked, setBlocked] = useState<{ titles: string[]; firstKey: string } | null>(null);
+  const confirm = useConfirm(CONFIRM.finalizeReport);
   // The popup is a message, not a draft: let go of it when Next hides the page.
   useResetWhenHidden(() => {
     setMessage(null);
     setBlocked(null);
+    confirm.close();
   });
 
   async function onClick() {
@@ -29,7 +33,10 @@ export function FinalizeButton({ reportId }: { reportId: string }) {
     // the one way forward is to go back and save. The server cannot know what is typed in a box.
     const check = checkBeforeFinalize(unsavedStore.getSnapshot());
     if (check.action === "blocked") return setBlocked({ titles: check.titles, firstKey: check.firstKey });
-    if (!window.confirm("Finalize this report? It cannot be edited afterwards.")) return;
+    confirm.ask(() => void finalize());
+  }
+
+  async function finalize() {
     setPending(true);
     setMessage(null);
     const res = await fetch(`/api/reports/${reportId}/finalize`, { method: "POST" }).catch(() => null);
@@ -44,6 +51,7 @@ export function FinalizeButton({ reportId }: { reportId: string }) {
         Finalize report
       </Button>
       {message ? <p role="alert">{message}</p> : null}
+      {confirm.dialog}
       <FinalizeBlockedDialog blocked={blocked} onClose={() => setBlocked(null)} />
     </div>
   );
