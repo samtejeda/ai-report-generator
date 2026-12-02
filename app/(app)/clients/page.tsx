@@ -1,6 +1,10 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { Suspense } from "react";
+import { Card } from "@/components/ui/card";
+import { Page } from "@/components/ui/page";
+import { buttonVariants } from "@/components/ui/button";
+import { linkClass } from "@/components/ui/link-style";
 import { audit } from "@/lib/audit";
 import { requireRole } from "@/lib/auth/guard";
 import { canWriteClients } from "@/lib/auth/permissions";
@@ -8,7 +12,7 @@ import { listClients } from "@/lib/db/client-access";
 
 export const metadata: Metadata = { title: "Clients", robots: { index: false } };
 
-// Plain, unstyled list (two-pass UI: restyling is a separate pass). Layer 3: the page checks the
+// Layer 3: the page checks the
 // role itself, then reads through the query that only returns clients this caller may see.
 async function ClientList() {
   const session = await requireRole("owner", "associate", "admin");
@@ -19,7 +23,7 @@ async function ClientList() {
   );
   // The link is a convenience for roles that may create; the route and the page refuse everyone else.
   const newLink = canWriteClients(session.role) ? (
-    <Link href="/clients/new" className="text-sm underline">
+    <Link href="/clients/new" className={`${buttonVariants()} self-start`}>
       New client
     </Link>
   ) : null;
@@ -27,34 +31,36 @@ async function ClientList() {
     return (
       <>
         {newLink}
-        <p className="text-sm">No clients to show.</p>
+        <p>No clients to show.</p>
       </>
     );
   }
+  // One card, one row per client: stacked, never a table, so it reads at 375 px.
   return (
     <>
       {newLink}
-      <ul className="flex flex-col gap-1 text-sm">
-        {clients.map((c) => (
-          <li key={c.id}>
-            <Link href={`/clients/${c.id}`} className="underline">
-              {c.displayName}
-            </Link>
-            {c.gradeLevel ? `, grade ${c.gradeLevel}` : ""}
-          </li>
-        ))}
-      </ul>
+      <Card className="p-0">
+        <ul className="divide-y divide-border">
+          {clients.map((c) => (
+            <li key={c.id} className="flex flex-wrap items-baseline gap-x-2 px-card py-3">
+              <Link href={`/clients/${c.id}`} className={linkClass}>
+                {c.displayName}
+              </Link>
+              {c.gradeLevel ? <span className="text-muted-foreground">{`, grade ${c.gradeLevel}`}</span> : null}
+            </li>
+          ))}
+        </ul>
+      </Card>
     </>
   );
 }
 
 export default function ClientsPage() {
   return (
-    <main className="mx-auto flex max-w-2xl flex-col gap-3 p-6">
-      <h1 className="text-xl font-semibold">Clients</h1>
-      <Suspense fallback={<p className="text-sm">Loading…</p>}>
+    <Page title="Clients">
+      <Suspense fallback={<p className="text-muted-foreground">Loading…</p>}>
         <ClientList />
       </Suspense>
-    </main>
+    </Page>
   );
 }

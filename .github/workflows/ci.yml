@@ -14,7 +14,8 @@ on:
   workflow_dispatch:
 
 # Read-only token. The `checks` job needs no secrets and never touches Neon. Only the separate
-# `integration-tests` job below holds the Neon API secrets (a CI-only Neon project, one database branch per run). `checks`,
+# `integration-tests` and `smoke` jobs below hold the Neon API secrets (a CI-only Neon project, one database
+# branch per job, so two per run). `checks`,
 # `dependency-review` and `integration` are the required checks on `main` (`integration` since 2026-10-27).
 permissions:
   contents: read
@@ -326,15 +327,124 @@ jobs:
           NEON_PROJECT_ID: ${{ secrets.NEON_PROJECT_ID }}
         run: node scripts/ci/neon-branch.mjs delete
 
+  # ---- Smoke test of the BUILT app (audit 08 item 7) ---------------------------------------------------
+  # Builds the app and starts the real server (`next start`; on the nightly and manual runs also `next dev`),
+  # then sends 27 real requests (scripts/ci/smoke.mjs, scripts/ci/smoke-lib.mjs): #139 answered 500 on every
+  # /api/auth POST and every test passed because nothing ran the real server. It gets its OWN database branch
+  # `ci-run-<run id>-<attempt>-smoke` (the integration job has `ci-run-<run id>-<attempt>`), so the two jobs run in
+  # parallel and never touch each other's data; each deletes only its own branch, by exact name. Same scope,
+  # same safety conditions and same secrets rules as `integration-tests`: fork and Dependabot PRs and
+  # documentation-only PRs skip it. It is part of the required `integration` check (below), so a red smoke
+  # test blocks a merge without any change to the repository's required check names.
+  # The Actions log is public: the smoke script prints fixed messages only (check id, method, path, status, a
+  # count of server-log findings), never server or build output, and the build log is NOT uploaded. To see
+  # why a check failed, run `npm run smoke` locally (docs/RUNBOOK.md).
+  smoke:
+    name: smoke
+    needs: integration-scope
+    if: needs.integration-scope.outputs.docs_only != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    concurrency:
+      group: smoke-${{ github.event_name }}-${{ github.ref }}
+      cancel-in-progress: true
+    env:
+      # Read by `neon-branch.mjs` (create and delete): the second branch of this run.
+      NEON_BRANCH_SUFFIX: smoke
+    steps:
+      - name: Require the CI database settings
+        env:
+          NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
+          NEON_PROJECT_ID: ${{ secrets.NEON_PROJECT_ID }}
+        run: |
+          missing=""
+          [ -n "$NEON_API_KEY" ] || missing="$missing secret NEON_API_KEY;"
+          [ -n "$NEON_PROJECT_ID" ] || missing="$missing secret NEON_PROJECT_ID;"
+          if [ -n "$missing" ]; then
+            echo "::error::The smoke job cannot run, not set:$missing see docs/RUNBOOK.md (CI integration tests)."
+            exit 1
+          fi
+
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Lockfile sources and install-script allowlist (before install)
+        run: |
+          node scripts/ci/check-lockfile-registry.mjs
+          node scripts/ci/check-install-scripts.mjs lockfile
+
+      - name: Install
+        run: npm ci
+
+      - name: Create this run's smoke database branch
+        env:
+          NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
+          NEON_PROJECT_ID: ${{ secrets.NEON_PROJECT_ID }}
+        run: node scripts/ci/neon-branch.mjs create
+
+      - name: Wait for the new database to accept connections
+        run: node scripts/ci/neon-branch.mjs wait
+
+      - name: Reset the CI database
+        run: node scripts/ci/reset-ci-database.mjs reset
+
+      - name: Apply migrations to the CI database
+        env:
+          DATABASE_URL_UNPOOLED: ${{ env.CI_DATABASE_URL }}
+        run: npm run db:migrate
+
+      - name: Verify the database holds exactly this branch's migrations
+        run: node scripts/ci/reset-ci-database.mjs verify
+
+      # The smoke script creates its two least-privilege login roles with this password (32+ hex characters).
+      - name: Generate the throwaway role password
+        run: |
+          pw="$(openssl rand -hex 24)"
+          echo "::add-mask::$pw"
+          echo "TEST_APP_ROLE_PASSWORD=$pw" >> "$GITHUB_ENV"
+
+      # Pull requests: `next start` only (what ships). The script builds, starts the server, sends one warm-up
+      # request (so a cold database cannot cause a false 60 s timeout), then the 27 checks, and fails on any 5xx,
+      # any unexpected answer, any error line in the server log, or a server that exits early. The Neon API key
+      # is NOT in this step's environment, and neither is the owner URL under any name the server could read
+      # (the server gets two least-privilege URLs only).
+      - name: Smoke test of the built app (next start)
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
+          TEST_DATABASE_URL: ${{ env.CI_DATABASE_URL }}
+        run: npm run smoke
+
+      # Nightly and manual runs: also the `next dev` pass (what developers run; #139 was found there).
+      - name: Smoke test of the built app (next start, then next dev)
+        if: ${{ github.event_name != 'pull_request' }}
+        env:
+          TEST_DATABASE_URL: ${{ env.CI_DATABASE_URL }}
+        run: npm run smoke -- --both
+
+      # ALWAYS runs (pass, failure, cancel). Deletes this job's branch by exact name; a failure is a warning,
+      # never a red job: the hourly sweep deletes any `ci-run-*` branch older than 4 hours.
+      - name: Delete this run's smoke database branch
+        if: ${{ always() }}
+        env:
+          NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
+          NEON_PROJECT_ID: ${{ secrets.NEON_PROJECT_ID }}
+        run: node scripts/ci/neon-branch.mjs delete
+
   # THE REQUIRED CHECK (keep the name `integration`). No secrets. Passes when `integration-scope` succeeded
-  # and either the PR is documentation-only and `integration-tests` was skipped (the fast path: success in
-  # seconds), or `integration-tests` succeeded. Anything else fails, including a skipped `integration-tests`
-  # for any other reason. Same condition as `integration-scope`, so fork and Dependabot PRs show it skipped
+  # and either the PR is documentation-only and `integration-tests` AND `smoke` were skipped (the fast path:
+  # success in seconds), or both succeeded. Anything else fails, including a skipped job for any other reason.
+  # (The smoke test gates merges through this check: no new required check name, no repository setting.) Same condition as `integration-scope`, so fork and Dependabot PRs show it skipped
   # (counted as passing), exactly as before. `!cancelled()` so a stale run replaced by a newer push does
   # not post a failure on the old commit.
   integration:
     name: integration
-    needs: [integration-scope, integration-tests]
+    needs: [integration-scope, integration-tests, smoke]
     if: >-
       !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'))
@@ -348,6 +458,7 @@ jobs:
           SCOPE: ${{ needs.integration-scope.result }}
           DOCS_ONLY: ${{ needs.integration-scope.outputs.docs_only }}
           TESTS: ${{ needs.integration-tests.result }}
+          SMOKE: ${{ needs.smoke.result }}
         run: |
           if [ "$SCOPE" != "success" ]; then
             echo "::error::integration-scope did not succeed ($SCOPE), so it is not known whether the database suites were needed"
@@ -358,6 +469,10 @@ jobs:
               echo "::error::documentation-only change but integration-tests is $TESTS, expected skipped"
               exit 1
             fi
+            if [ "$SMOKE" != "skipped" ]; then
+              echo "::error::documentation-only change but smoke is $SMOKE, expected skipped"
+              exit 1
+            fi
             echo "integration: passed on the fast path (documentation only, database suites not needed)"
             echo "### integration: passed on the fast path (documentation only)" >> "$GITHUB_STEP_SUMMARY"
           else
@@ -365,8 +480,12 @@ jobs:
               echo "::error::integration-tests is $TESTS"
               exit 1
             fi
-            echo "integration: passed on the full path (database suites ran and passed)"
-            echo "### integration: passed on the full path" >> "$GITHUB_STEP_SUMMARY"
+            if [ "$SMOKE" != "success" ]; then
+              echo "::error::smoke is $SMOKE"
+              exit 1
+            fi
+            echo "integration: passed on the full path (database suites and the smoke test ran and passed)"
+            echo "### integration: passed on the full path (database suites and smoke test)" >> "$GITHUB_STEP_SUMMARY"
           fi
 
   # Nightly only: a failed scheduled run opens (or adds a comment to) ONE issue, which notifies the
@@ -388,7 +507,7 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           title="Nightly integration failed on main"
-          body="The scheduled full integration run on main failed: $RUN_URL. Open the run, find the red step, and see docs/RUNBOOK.md (CI integration tests). This issue is updated, not duplicated, while it stays open."
+          body="The scheduled full run on main (database suites and smoke test) failed: $RUN_URL. Open the run, find the red step, and see docs/RUNBOOK.md (CI integration tests). This issue is updated, not duplicated, while it stays open."
           existing="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')"
           if [ -n "$existing" ]; then
             gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body "$body"

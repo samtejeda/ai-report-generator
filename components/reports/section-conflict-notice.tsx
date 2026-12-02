@@ -7,6 +7,7 @@
 
 import { useEffect, useId, useRef } from "react";
 import { Button } from "@/components/ui/button";
+import { Note } from "@/components/ui/note";
 import { LocalTime } from "@/components/reports/local-time";
 import { conflictSentence, HIDE_THEIRS_BUTTON, SAVE_MINE_BUTTON, SEE_THEIRS_BUTTON, USE_THEIRS_BUTTON, USE_THEIRS_NOTE, type CurrentSection } from "@/lib/reports/section-conflict";
 
@@ -39,7 +40,7 @@ export function SectionConflictNotice({
   }, []);
 
   return (
-    <div role="group" aria-labelledby={sentenceId} className="flex flex-col gap-2 rounded-md border border-zinc-400 p-3">
+    <Note tone="warn" role="group" aria-labelledby={sentenceId} className="gap-3">
       <p ref={sentenceRef} id={sentenceId} tabIndex={-1}>
         {before}
         {after !== null && theirs.editedAt ? (
@@ -49,21 +50,23 @@ export function SectionConflictNotice({
           </>
         ) : null}
       </p>
-      <button type="button" className="text-left underline" aria-expanded={showTheirs} aria-controls={showTheirs ? theirsId : undefined} onClick={onToggle}>
+      <Button type="button" variant="link" className="self-start px-0" aria-expanded={showTheirs} aria-controls={showTheirs ? theirsId : undefined} onClick={onToggle}>
         {showTheirs ? HIDE_THEIRS_BUTTON : SEE_THEIRS_BUTTON}
-      </button>
+      </Button>
       {showTheirs ? (
-        <p id={theirsId} className="whitespace-pre-wrap rounded-md border border-zinc-300 p-2">
+        <p id={theirsId} className="whitespace-pre-wrap rounded-lg border border-border bg-card p-3">
           {theirs.text || "—"}
         </p>
       ) : null}
-      <Button type="button" onClick={onSaveMine} disabled={busy}>
-        {busy ? "Saving…" : SAVE_MINE_BUTTON}
-      </Button>
-      <Button type="button" variant="outline" onClick={onUseTheirs} disabled={busy}>
-        {USE_THEIRS_BUTTON}
-      </Button>
+      <div className="flex flex-wrap gap-2">
+        <Button type="button" onClick={onSaveMine} disabled={busy}>
+          {busy ? "Saving…" : SAVE_MINE_BUTTON}
+        </Button>
+        <Button type="button" variant="secondary" onClick={onUseTheirs} disabled={busy}>
+          {USE_THEIRS_BUTTON}
+        </Button>
+      </div>
       <p>{USE_THEIRS_NOTE}</p>
-    </div>
+    </Note>
   );
 }

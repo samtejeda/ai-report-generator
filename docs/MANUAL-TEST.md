@@ -363,6 +363,39 @@ The owner's screens: Practice, People, Invite an associate, Client assignments, 
 | P7 | At **375 px** wide, every screen above | No sideways scroll; 16 px margin; the labelled facts stack; every box, list and button at least 40 px (44 px for buttons and links); button rows wrap |
 | P8 | In **dark mode** | Dark cards with visible edges and thin lines, readable status labels (the amber and accent ones too), red-edged buttons readable, boxed notes readable |
 | P9 | **Keyboard only** | Tab goes Back link, then each card's controls in reading order; every focus shows a green ring; lists open with the arrow keys; Enter submits |
+## N. Clients screens, restyled (feat/restyle-clients; not yet clicked through in a browser)
+
+The clients list, New client and the client page. Nothing they do or say changed. Needs the owner, an associate with an assigned client that has a draft report and an errored one, and an admin with a grant for that client.
+
+| # | Do | Expect |
+|---|---|---|
+| N1 | Owner opens **Clients** on a desktop window | Serif title "Clients", a solid green **New client** button, one card with a thin line between rows; each row is an underlined green name with ", grade 3" in muted text |
+| N2 | Open **New client** | A "Back to clients" link above the title, one card with four labelled boxes (Display name, Date of birth, Grade level, External ID) and one solid **Create client** button; create one with only a name, you land on its page |
+| N3 | Client page as the owner | Card with the four boxes and **Save changes**; a **Reports** card with a date link and a small status label per report (the errored one in red text and border, a draft plain); **New report**; below a thin line a red-edged **Delete client** (its question is in section K) |
+| N4 | Change a box and **Save changes**; then press it again unchanged | A boxed "Saved." note; then a boxed "Nothing to save." message |
+| N5 | Client page as the admin with a grant | A read-only card of four labelled values (label left, value right on a desktop, stacked on a phone), the Reports card without **New report**, no form |
+| N6 | Open a client you are not assigned (as the associate) or **New client** as that admin | The ordinary not-found page, nothing about the client |
+| N7 | At **375 px** wide, all of the above | No sideways scroll; 16 px margin; rows and links at least 44 px tall; boxes 40 px; the read-only values stack |
+| N8 | In **dark mode** | Dark cards with a visible edge and row lines, readable status labels (the error one is still red text and says "error") |
+| N9 | **Keyboard only** | Tab goes Back link, New client / the form boxes, Create, report links, New report, Delete client; every focus shows a green ring; Enter in a box submits |
+## O. Report page, restyled (feat/restyle-report; not yet clicked through in a browser)
+
+The report page: status line, session notes, the section cards, review prompts, the conflict notice, the working state, download and finalize, and the four older dialogs now on the shared dialog. Nothing they do or say changed. Needs a draft report (real mode, with an endpoint set), a generated one, an errored one and a finalized one, the owner, an associate and an admin with a grant.
+
+| # | Do | Expect |
+|---|---|---|
+| O1 | Open the draft report as the owner on a desktop window | Serif title "Report", "Back to the client" link, "Status:" with a plain **draft** label, a **Session notes** card, then one card per section with a serif heading, a labelled text box and one solid **Save section**; below each box the quiet text and a **Generate** button; "Show history" is an underlined link-style button |
+| O2 | Type in a section box | A red-edged **Unsaved changes** label (words, not colour alone) appears beside the heading, a boxed note at the top lists the section with a link that jumps to its box; typing the text back removes both |
+| O3 | Open a section with model text and review flags | A muted "written by the model" line and an accent-edged **review** note with the prompts; saving the section removes the note |
+| O4 | Press **Generate** (real mode) | A quiet working panel with a pulsing dot and the words ("Generating...", "you can close this page"), Generate disabled, Save paused with its muted note; when it ends a boxed result line takes the cursor |
+| O5 | Cause a save conflict (save the same section in a second browser, then save in the first) | An amber boxed notice with the sentence, an underlined toggle to see theirs, **Save mine** (solid) and **Use theirs instead** (quiet) |
+| O6 | Generated report: the bottom card | One card holding **Download Word file** (quiet) and **Finalize report** (solid); status label **generated** |
+| O7 | Errored, generating and finalized reports | **error**: red label and a red-edged note; **generating**: amber label and a working panel; **finalized**: accent label, "(finalized <time>)" muted, no Save, no Finalize, the notes card read-only with the finalized sentence |
+| O8 | Admin with a grant | Same cards read-only: no Save, no Generate, no notes box, no Download, no Finalize |
+| O9 | The four dialogs: Generate with thin notes or edited text or unsaved text elsewhere; **Finalize** with unsaved text; **Download Word file** with unsaved text; click a nav link with unsaved text | Each is the same centred dialog as in K: Cancel-style safe button first, focused and main, Esc does the same, the other choice quiet and second; the unsaved sections are listed in red text with the sentence before them; after the safe choice the cursor lands in the notes box or first unsaved box (finalize and download: the first unsaved box; "Download anyway" leaves focus where it was) |
+| O10 | At **375 px** wide, everything above | No sideways scroll; cards have a 16 px page margin; boxes and buttons at least 44 px; dialogs fit with a 16 px margin; button rows wrap |
+| O11 | In **dark mode** | Dark cards with visible edges, readable status labels, review (accent edge), warning (amber) and error notes, red unsaved text readable, backdrop dims the page |
+| O12 | **Keyboard only** | Tab goes Back link, notes box, each section's box, Save, Generate, Show history, Download, Finalize; every focus shows a green ring; in a dialog Tab never leaves it and Esc is the safe choice |
 
 ## Results
 
@@ -386,6 +419,8 @@ First run (owner only, 2026-10-28 to 2026-10-30): see [MANUAL-TEST-RESULTS-2026-
 | I1 to I25 | | |
 | J1 to J11 | | |
 | P1 to P9 | | |
+| N1 to N9 | | |
+| O1 to O12 | | |
 | M1 to M7 | | |
 | L1 to L8 | | |
 | K1 to K14 | | |

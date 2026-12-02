@@ -42,7 +42,9 @@ import {
   selectChecks,
 } from "./smoke-lib.mjs";
 
-const REQUEST_TIMEOUT_MS = 60_000;
+export const REQUEST_TIMEOUT_MS = 60_000;
+/** The one warm-up request may wait longer than a check: a cold Neon branch can take a while to wake up. */
+export const WARMUP_TIMEOUT_MS = 120_000;
 const START_READY_TIMEOUT_MS = 90_000;
 const DEV_READY_TIMEOUT_MS = 240_000;
 /** A broken server logs the same error per request: print the first few and a count, not hundreds of lines. */
@@ -89,13 +91,37 @@ export async function runChecks({ base, checks, fetchImpl = fetch, log, isAlive 
 }
 
 /**
+ * One request before the manifest, so a cold database (a fresh Neon branch, its compute starting) is paid for here
+ * and not by the first real check, which would then time out at 60 s for a reason that is not a bug. `GET /api/health`
+ * reaches the database. It is NOT a check: it adds nothing to the verdict or the count of 27, and it never throws
+ * (a server that does not answer is judged by the checks and the server log, as before). Prints one fixed line with
+ * the status and the time, so a run says how long the first request took.
+ * @param {{ base: string, fetchImpl?: typeof fetch, log: (line: string) => void, label: string, timeoutMs?: number, clock?: () => number }} io
+ * @returns {Promise<{ status: number | null, ms: number }>}
+ */
+export async function warmUp({ base, fetchImpl = fetch, log, label, timeoutMs = WARMUP_TIMEOUT_MS, clock = () => performance.now() }) {
+  const started = clock();
+  let status = null;
+  try {
+    const res = await fetchImpl(`${base}/api/health`, { method: "GET", redirect: "manual", signal: AbortSignal.timeout(timeoutMs) });
+    status = res.status;
+    await res.arrayBuffer().catch(() => undefined);
+  } catch {
+    // no answer: reported below, judged by the checks
+  }
+  const ms = Math.max(0, Math.round(clock() - started));
+  log(`${label}: warm-up GET /api/health -> ${status === null ? "no response" : status} in ${ms} ms (not a check)`);
+  return { status, ms };
+}
+
+/**
  * One pass against one base URL: refuse an unsafe base, run the manifest, scan the server log, give a verdict.
  * `finish` is called after the checks (stop the server, then hand back its log and whether it died on its own).
  * @param {{
  *   base: string, readOnly?: boolean, label?: string, fetchImpl?: typeof fetch, rng?: () => number, runId?: string,
  *   log?: (line: string) => void, mask?: (text: string) => string, showExcerpts?: boolean,
  *   isAlive?: () => boolean, finish?: () => Promise<{ logText: string, serverExit: { code: number | null, signal: string | null } | null }>,
- *   timeoutMs?: number,
+ *   timeoutMs?: number, warmUpTimeoutMs?: number, clock?: () => number,
  * }} io
  * @returns {Promise<{ exitCode: number, problems: string[], results: { id: string, ok: boolean }[] }>}
  */
@@ -113,6 +139,7 @@ export async function runSmoke(io) {
   const runId = io.runId ?? randomBytes(4).toString("hex");
   const manifest = selectChecks(buildManifest({ origin: base.origin, runId, hops: makeHops(io.rng) }), readOnly);
   say(`${label}: ${manifest.length} checks against ${base.origin}${readOnly ? " (read-only)" : ""}`);
+  await warmUp({ base: base.origin, fetchImpl: io.fetchImpl, log: say, label, clock: io.clock, timeoutMs: io.warmUpTimeoutMs });
   const results = await runChecks({ base: base.origin, checks: manifest, fetchImpl: io.fetchImpl, log: say, isAlive: io.isAlive, timeoutMs: io.timeoutMs });
   const { logText, serverExit } = io.finish ? await io.finish() : { logText: "", serverExit: null };
   const findings = scanServerLog(logText);

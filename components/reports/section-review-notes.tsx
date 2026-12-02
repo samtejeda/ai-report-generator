@@ -1,3 +1,4 @@
+import { Note } from "@/components/ui/note";
 import { REVIEW_FLAGS } from "@/lib/reports/generate-call";
 import { REVIEW_HEADING, REVIEW_PROMPT } from "@/lib/reports/generate-messages";
 
@@ -10,13 +11,12 @@ export function SectionReviewNotes({ flags }: { flags: readonly string[] }) {
   const shown = REVIEW_FLAGS.filter((f) => flags.includes(f));
   if (shown.length === 0) return null;
   return (
-    <div role="note" className="flex flex-col gap-1 rounded-md border border-zinc-400 p-2">
-      <p className="font-medium">{REVIEW_HEADING}</p>
+    <Note tone="review" role="note" title={REVIEW_HEADING}>
       <ul className="list-inside list-disc">
         {shown.map((f) => (
           <li key={f}>{REVIEW_PROMPT[f]}</li>
         ))}
       </ul>
-    </div>
+    </Note>
   );
 }

@@ -127,15 +127,6 @@ function hasRawColour(file: string): boolean {
  * list can only shrink. The last restyle PR leaves it empty.
  */
 const NOT_YET_RESTYLED = [
-  "components/reports/download-unsaved-dialog.tsx",
-  "components/reports/finalize-blocked-dialog.tsx",
-  "components/reports/generate-choice-dialog.tsx",
-  "components/reports/section-conflict-notice.tsx",
-  "components/reports/section-editor.tsx",
-  "components/reports/section-review-notes.tsx",
-  "components/unsaved/unsaved-guard.tsx",
-  "components/unsaved/unsaved-list.tsx",
-  "components/unsaved/unsaved-summary.tsx",
 ];
 
 describe("components use design tokens only", () => {
