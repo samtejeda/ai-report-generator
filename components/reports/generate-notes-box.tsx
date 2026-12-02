@@ -2,6 +2,7 @@
 
 import { useId, useRef } from "react";
 import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
 import { Note } from "@/components/ui/note";
 import { useConfirm } from "@/components/ui/use-confirm";
 import { fieldDescribedBy, textareaClass } from "@/components/ui/field";
@@ -43,8 +44,8 @@ export function GenerateNotesBox({ finalized = false }: { finalized?: boolean })
   }
 
   return (
-    <section aria-labelledby={headingId} className="flex flex-col gap-2">
-      <h2 id={headingId} className="text-lg">
+    <Card as="section" aria-labelledby={headingId} className="flex flex-col gap-3">
+      <h2 id={headingId} className="text-xl">
         <label htmlFor={NOTES_BOX_ID}>{NOTES_HEADING}</label>
       </h2>
       <p id={`${NOTES_BOX_ID}-help`} className="text-sm text-muted-foreground">
@@ -77,6 +78,6 @@ export function GenerateNotesBox({ finalized = false }: { finalized?: boolean })
         </div>
       )}
       {confirm.dialog}
-    </section>
+    </Card>
   );
 }

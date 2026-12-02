@@ -3,7 +3,10 @@
 import { useRouter } from "next/navigation";
 import { useCallback, useId, useRef, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
-import { fieldClass } from "@/components/auth/auth-card";
+import { Card } from "@/components/ui/card";
+import { Chip } from "@/components/ui/chip";
+import { textareaClass } from "@/components/ui/field";
+import { Note } from "@/components/ui/note";
 import { useRegisterUnsaved } from "@/components/unsaved/use-unsaved";
 import { GenerateSectionButton } from "@/components/reports/generate-section-button";
 import { useGenerationRunning } from "@/components/reports/generation-context";
@@ -162,19 +165,19 @@ export function SectionEditor({
   const shownVersion = Math.max(initialVersion, base.version);
 
   return (
-    <section className="flex flex-col gap-2 text-sm">
-      <div className="flex flex-wrap items-baseline gap-x-3">
-        <h2 className="text-base font-semibold">{title}</h2>
+    <Card as="section" className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <h2 className="text-xl">{title}</h2>
         {unsaved ? (
-          <span id={unsavedLabelId} className="font-medium text-red-700">
+          <Chip id={unsavedLabelId} tone="danger">
             {UNSAVED_LABEL}
-          </span>
+          </Chip>
         ) : null}
       </div>
-      {isModelText ? <p>{modelTextMarker(realMode)}</p> : null}
+      {isModelText ? <p className="text-sm text-muted-foreground">{modelTextMarker(realMode)}</p> : null}
       {editable && isModelText ? <SectionReviewNotes flags={flags} /> : null}
       {editable ? (
-        <form onSubmit={onSubmit} className="flex flex-col gap-2">
+        <form onSubmit={onSubmit} className="flex flex-col gap-3">
           <textarea
             ref={boxRef}
             id={sectionBoxId(sectionId)}
@@ -184,44 +187,52 @@ export function SectionEditor({
             onChange={(e) => setDraft(e.target.value)}
             rows={8}
             maxLength={20000}
-            className={`${fieldClass} h-auto py-2`}
+            className={textareaClass}
             aria-label={title}
           />
           {/* REMOVABLE block 4 of 4: while the notice is open its two buttons replace Save. Without it: always the Save button. */}
           {conflictOpen && conflict.theirs ? (
             <SectionConflictNotice theirs={conflict.theirs} showTheirs={conflict.showTheirs} busy={pending} onToggle={conflict.toggleTheirs} onSaveMine={conflict.saveMine} onUseTheirs={conflict.useTheirs} />
           ) : (
-            <Button type="submit" disabled={pending || generationRunning}>
-              {pending ? "Saving…" : "Save section"}
-            </Button>
+            <div>
+              <Button type="submit" disabled={pending || generationRunning}>
+                {pending ? "Saving…" : "Save section"}
+              </Button>
+            </div>
           )}
-          {generationRunning ? <p>{SAVE_PAUSED_NOTE}</p> : null}
+          {generationRunning ? <p className="text-sm text-muted-foreground">{SAVE_PAUSED_NOTE}</p> : null}
         </form>
       ) : (
         <p className="whitespace-pre-wrap">{initialText || "—"}</p>
       )}
       {editedAt ? (
-        <p>
+        <p className="text-sm text-muted-foreground">
           {versionAttribution({ editType, authorName }, realMode)} · <LocalTime iso={editedAt} />
         </p>
       ) : null}
       {editable && offer ? <GenerateSectionButton reportId={reportId} sectionId={sectionId} offer={offer} version={shownVersion} boxHasText={draft.trim().length > 0} /> : null}
-      {message ? <p role="alert">{message}</p> : null}
-      {note ? <p role="status">{note}</p> : null}
-      {saved ? <p role="status">Saved as version {base.version}.</p> : null}
-      <button type="button" className="text-left underline" onClick={showHistory}>
+      {message ? (
+        <Note tone="danger" role="alert">
+          {message}
+        </Note>
+      ) : null}
+      {note ? <Note role="status">{note}</Note> : null}
+      {saved ? <Note role="status">Saved as version {base.version}.</Note> : null}
+      <Button type="button" variant="link" className="self-start px-0" onClick={showHistory}>
         Show history ({shownVersion} {shownVersion === 1 ? "version" : "versions"})
-      </button>
+      </Button>
       {history ? (
-        <ol className="flex flex-col gap-2">
+        <ol className="flex flex-col divide-y divide-border">
           {history.map((v) => (
-            <li key={v.id}>
-              <span className="font-medium">Version {v.version}</span> · {versionAttribution(v, realMode)} · <LocalTime iso={v.createdAt} />
+            <li key={v.id} className="flex flex-col gap-1 py-3 first:pt-0 last:pb-0">
+              <p className="text-sm text-muted-foreground">
+                <span className="font-medium text-foreground">Version {v.version}</span> · {versionAttribution(v, realMode)} · <LocalTime iso={v.createdAt} />
+              </p>
               <p className="whitespace-pre-wrap">{v.text || "—"}</p>
             </li>
           ))}
         </ol>
       ) : null}
-    </section>
+    </Card>
   );
 }

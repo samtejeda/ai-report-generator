@@ -4,6 +4,8 @@ import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, useTransition } from "react";
 import { focusSectionBox } from "@/components/unsaved/focus-section-box";
 import { Button } from "@/components/ui/button";
+import { Note } from "@/components/ui/note";
+import { WorkingState } from "@/components/ui/working-state";
 import { GenerateDialogBody } from "@/components/reports/generate-dialog-body";
 import { GenerateChoiceDialog } from "@/components/reports/generate-choice-dialog";
 import { useGeneration } from "@/components/reports/generation-context";
@@ -60,7 +62,7 @@ export function GenerateSectionButton({
   const [result, setResult] = useState<string | null>(null);
   const [dialog, setDialog] = useState<Question | null>(null);
   const [refreshing, startRefresh] = useTransition();
-  const resultRef = useRef<HTMLParagraphElement>(null);
+  const resultRef = useRef<HTMLDivElement>(null);
   const afterRef = useRef<(() => void) | null>(null);
   const busy = gen.running || refreshing;
   // Next keeps this page alive and hidden and restores it: no stale line, no open question.
@@ -143,22 +145,34 @@ export function GenerateSectionButton({
   const labels = questionLabels(dialog);
 
   return (
-    <div className="flex flex-col gap-2">
-      <Button type="button" onClick={onClick} disabled={busy || needsEmptyBox || !notesOk} aria-busy={busy} aria-describedby={noteId}>
-        {working ? (realMode ? GENERATE_WORKING_LABEL : GENERATE_RUNNING_LABEL) : generateButtonLabel(offer, realMode)}
-      </Button>
-      <p id={noteId}>{generateNote(realMode)}</p>
-      {offer === "regenerate" ? <p>{REGENERATE_NOTE}</p> : null}
-      {needsEmptyBox && !busy ? <p>{GENERATE_NEEDS_EMPTY_BOX}</p> : null}
-      {notesMissing && !busy ? <p>{NOTES_NEEDED}</p> : null}
-      {working ? <p role="status">{generateWorkingStatus(realMode)}</p> : null}
-      {working && realMode ? <p>{GENERATE_WORKING_CLOSE}</p> : null}
-      {result ? (
-        <p ref={resultRef} tabIndex={-1} role="status">
-          {result}
-        </p>
+    <div className="flex flex-col gap-3">
+      <div>
+        <Button type="button" onClick={onClick} disabled={busy || needsEmptyBox || !notesOk} aria-busy={busy} aria-describedby={noteId}>
+          {working ? (realMode ? GENERATE_WORKING_LABEL : GENERATE_RUNNING_LABEL) : generateButtonLabel(offer, realMode)}
+        </Button>
+      </div>
+      <p id={noteId} className="text-sm text-muted-foreground">
+        {generateNote(realMode)}
+      </p>
+      {offer === "regenerate" ? <p className="text-sm text-muted-foreground">{REGENERATE_NOTE}</p> : null}
+      {needsEmptyBox && !busy ? <Note>{GENERATE_NEEDS_EMPTY_BOX}</Note> : null}
+      {notesMissing && !busy ? <Note>{NOTES_NEEDED}</Note> : null}
+      {working ? (
+        <WorkingState>
+          <p>{generateWorkingStatus(realMode)}</p>
+          {realMode ? <p className="text-sm text-muted-foreground">{GENERATE_WORKING_CLOSE}</p> : null}
+        </WorkingState>
       ) : null}
-      {message ? <p role="alert">{message}</p> : null}
+      {result ? (
+        <Note ref={resultRef} tabIndex={-1} role="status">
+          {result}
+        </Note>
+      ) : null}
+      {message ? (
+        <Note tone="danger" role="alert">
+          {message}
+        </Note>
+      ) : null}
       <GenerateChoiceDialog
         open={dialog !== null}
         heading={labels.heading}

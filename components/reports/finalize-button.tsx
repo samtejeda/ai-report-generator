@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
+import { Note } from "@/components/ui/note";
 import { FinalizeBlockedDialog } from "@/components/reports/finalize-blocked-dialog";
 import { useGenerationRunning } from "@/components/reports/generation-context";
 import { useConfirm } from "@/components/ui/use-confirm";
@@ -46,11 +47,15 @@ export function FinalizeButton({ reportId }: { reportId: string }) {
   }
 
   return (
-    <div className="flex flex-col gap-2 text-sm">
+    <div className="flex flex-col gap-2">
       <Button type="button" onClick={onClick} disabled={pending || generationRunning}>
         Finalize report
       </Button>
-      {message ? <p role="alert">{message}</p> : null}
+      {message ? (
+        <Note tone="danger" role="alert">
+          {message}
+        </Note>
+      ) : null}
       {confirm.dialog}
       <FinalizeBlockedDialog blocked={blocked} onClose={() => setBlocked(null)} />
     </div>
