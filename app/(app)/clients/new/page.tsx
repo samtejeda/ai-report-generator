@@ -1,7 +1,8 @@
 import type { Metadata } from "next";
-import Link from "next/link";
 import { Suspense } from "react";
 import { ClientForm } from "@/components/clients/client-form";
+import { Card } from "@/components/ui/card";
+import { Page } from "@/components/ui/page";
 import { requireRole } from "@/lib/auth/guard";
 
 export const metadata: Metadata = { title: "New client", robots: { index: false } };
@@ -9,19 +10,19 @@ export const metadata: Metadata = { title: "New client", robots: { index: false 
 // Owner or associate only (an admin gets the 404 page). The page re-checks the role itself.
 async function NewClient() {
   await requireRole("owner", "associate");
-  return <ClientForm />;
+  return (
+    <Card>
+      <ClientForm />
+    </Card>
+  );
 }
 
 export default function NewClientPage() {
   return (
-    <main className="mx-auto flex max-w-2xl flex-col gap-3 p-6">
-      <Link href="/clients" className="text-sm underline">
-        Back to clients
-      </Link>
-      <h1 className="text-xl font-semibold">New client</h1>
-      <Suspense fallback={<p className="text-sm">Loading…</p>}>
+    <Page title="New client" back={{ href: "/clients", label: "Back to clients" }}>
+      <Suspense fallback={<p className="text-muted-foreground">Loading…</p>}>
         <NewClient />
       </Suspense>
-    </main>
+    </Page>
   );
 }

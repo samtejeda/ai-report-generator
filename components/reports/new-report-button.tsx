@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
+import { Note } from "@/components/ui/note";
 import { PSYCHOED_TEMPLATE_SLUG } from "@/lib/reports/structure";
 import { useResetWhenHidden } from "@/lib/ui/reset-when-hidden";
 
@@ -31,11 +32,15 @@ export function NewReportButton({ clientId }: { clientId: string }) {
   }
 
   return (
-    <div className="flex flex-col gap-2 text-sm">
+    <div className="flex flex-col gap-2">
       <Button type="button" onClick={onClick} disabled={pending}>
         New report
       </Button>
-      {message ? <p role="alert">{message}</p> : null}
+      {message ? (
+        <Note tone="danger" role="alert">
+          {message}
+        </Note>
+      ) : null}
     </div>
   );
 }
