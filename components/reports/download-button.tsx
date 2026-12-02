@@ -54,14 +54,14 @@ export function DownloadButton({ reportId, status }: { reportId: string; status:
 
   const note = draftNote(status);
   return (
-    <div className="flex flex-col gap-2 text-sm">
+    <div className="flex flex-col gap-2">
       <div>
-        <a ref={linkRef} href={exportUrl(reportId)} target="_blank" rel="noopener" onClick={onClick} onAuxClick={onAuxClick} className={buttonVariants({ variant: "outline" })}>
+        <a ref={linkRef} href={exportUrl(reportId)} target="_blank" rel="noopener" onClick={onClick} onAuxClick={onAuxClick} className={buttonVariants({ variant: "secondary" })}>
           {DOWNLOAD_BUTTON}
         </a>
       </div>
       {note ? <p>{note}</p> : null}
-      <p>{DOWNLOAD_LIMIT_HINT}</p>
+      <p className="text-sm text-muted-foreground">{DOWNLOAD_LIMIT_HINT}</p>
       <DownloadUnsavedDialog
         warn={warn}
         onGoBack={() => setWarn(null)}

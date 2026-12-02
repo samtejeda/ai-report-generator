@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { Button } from "@/components/ui/button";
+import { Dialog } from "@/components/ui/dialog";
 import { classifyLink, isPlainLeftClick } from "@/lib/ui/link-guard";
 import { LEAVE_BUTTON, LEAVE_DIALOG_HEADING, LEAVE_DIALOG_WARNING, leaveDialogIntro, STAY_BUTTON, unsavedTitles } from "@/lib/reports/unsaved";
 import { UnsavedList } from "./unsaved-list";
@@ -22,7 +23,6 @@ import { useUnsavedSections } from "./use-unsaved";
 export function UnsavedGuard() {
   const sections = useUnsavedSections();
   const pending = useSyncExternalStore(unsavedStore.subscribe, unsavedStore.getPending, () => null);
-  const dialogRef = useRef<HTMLDialogElement>(null);
   const stayRef = useRef<HTMLButtonElement>(null);
   const focusAfterClose = useRef<string | null>(null);
   const anyUnsaved = sections.length > 0;
@@ -61,23 +61,6 @@ export function UnsavedGuard() {
     return () => document.removeEventListener("click", onClick, true);
   }, [anyUnsaved]);
 
-  // The native dialog follows the store's pending question.
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-    if (pending && !dialog.open) {
-      dialog.showModal();
-      stayRef.current?.focus();
-    } else if (!pending && dialog.open) {
-      dialog.close();
-      // After a "stay", put the cursor in the first unsaved box (closing first, or the browser's
-      // focus restoration would win).
-      const key = focusAfterClose.current;
-      focusAfterClose.current = null;
-      if (key) focusSectionBox(key);
-    }
-  }, [pending]);
-
   function stay() {
     focusAfterClose.current = pending?.sections[0]?.key ?? null;
     unsavedStore.answer(false);
@@ -86,33 +69,30 @@ export function UnsavedGuard() {
   const titles = pending ? unsavedTitles(pending.sections) : [];
 
   return (
-    <dialog
-      ref={dialogRef}
-      aria-labelledby="unsaved-dialog-heading"
-      onCancel={(event) => {
-        // Esc is "stay".
-        event.preventDefault();
-        stay();
+    <Dialog
+      open={pending !== null}
+      heading={LEAVE_DIALOG_HEADING}
+      // Esc is "stay".
+      onDismiss={stay}
+      // After a "stay", put the cursor in the first unsaved box (after closing, or the browser's
+      // focus restoration would win).
+      afterClose={() => {
+        const key = focusAfterClose.current;
+        focusAfterClose.current = null;
+        if (key) focusSectionBox(key);
       }}
-      className="m-auto w-[calc(100%-2rem)] max-w-md rounded-md border border-zinc-400 p-4 backdrop:bg-black/40"
+      initialFocus={stayRef}
     >
-      {pending ? (
-        <div className="flex flex-col gap-3 text-sm">
-          <h2 id="unsaved-dialog-heading" className="text-base font-semibold">
-            {LEAVE_DIALOG_HEADING}
-          </h2>
-          <UnsavedList intro={leaveDialogIntro(titles.length)} titles={titles} />
-          <p>{LEAVE_DIALOG_WARNING}</p>
-          <div className="flex flex-col gap-2">
-            <Button ref={stayRef} type="button" onClick={stay}>
-              {STAY_BUTTON}
-            </Button>
-            <Button type="button" variant="outline" onClick={() => unsavedStore.answer(true)}>
-              {LEAVE_BUTTON}
-            </Button>
-          </div>
-        </div>
-      ) : null}
-    </dialog>
+      <UnsavedList intro={leaveDialogIntro(titles.length)} titles={titles} />
+      <p>{LEAVE_DIALOG_WARNING}</p>
+      <div className="flex flex-col gap-2 sm:flex-row">
+        <Button ref={stayRef} type="button" onClick={stay}>
+          {STAY_BUTTON}
+        </Button>
+        <Button type="button" variant="secondary" onClick={() => unsavedStore.answer(true)}>
+          {LEAVE_BUTTON}
+        </Button>
+      </div>
+    </Dialog>
   );
 }
