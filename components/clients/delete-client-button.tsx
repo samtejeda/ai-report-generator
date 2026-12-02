@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
+import { Note } from "@/components/ui/note";
 import { useConfirm } from "@/components/ui/use-confirm";
 import { CONFIRM } from "@/lib/ui/confirm-messages";
 import { useResetWhenHidden } from "@/lib/ui/reset-when-hidden";
@@ -28,12 +29,16 @@ export function DeleteClientButton({ clientId }: { clientId: string }) {
   }
 
   return (
-    <div className="flex flex-col gap-2 text-sm">
+    <div className="flex flex-col gap-2">
       <Button type="button" variant="destructive" onClick={() => confirm.ask(() => void remove())} disabled={pending}>
         Delete client
       </Button>
       {confirm.dialog}
-      {message ? <p role="alert">{message}</p> : null}
+      {message ? (
+        <Note tone="danger" role="alert">
+          {message}
+        </Note>
+      ) : null}
     </div>
   );
 }

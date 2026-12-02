@@ -1,9 +1,10 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState, type FormEvent } from "react";
+import { useId, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
-import { fieldClass } from "@/components/auth/auth-card";
+import { Field, fieldClass } from "@/components/ui/field";
+import { Note } from "@/components/ui/note";
 import { useResetWhenHidden } from "@/lib/ui/reset-when-hidden";
 
 // Plain create/edit form for the four client fields (decision D6). It only calls our own routes;
@@ -17,6 +18,7 @@ export function ClientForm({ clientId, initial = EMPTY }: { clientId?: string; i
   const [message, setMessage] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [pending, setPending] = useState(false);
+  const ids = { name: useId(), dob: useId(), grade: useId(), external: useId() };
 
   // Next keeps this page alive and hidden and restores its state: do not come back to a stale "Saved." or error line.
   // Only the messages are reset; what the person typed is a draft and stays.
@@ -75,25 +77,25 @@ export function ClientForm({ clientId, initial = EMPTY }: { clientId?: string; i
   }
 
   return (
-    <form onSubmit={onSubmit} className="flex flex-col gap-3 text-sm">
-      <label className="flex flex-col gap-1">
-        Display name
-        <input name="displayName" required maxLength={200} defaultValue={initial.displayName} className={fieldClass} autoComplete="off" />
-      </label>
-      <label className="flex flex-col gap-1">
-        Date of birth (optional)
-        <input name="dateOfBirth" type="date" defaultValue={initial.dateOfBirth} className={fieldClass} autoComplete="off" />
-      </label>
-      <label className="flex flex-col gap-1">
-        Grade level (optional)
-        <input name="gradeLevel" maxLength={20} defaultValue={initial.gradeLevel} className={fieldClass} autoComplete="off" />
-      </label>
-      <label className="flex flex-col gap-1">
-        External ID (optional)
-        <input name="externalId" maxLength={64} defaultValue={initial.externalId} className={fieldClass} autoComplete="off" />
-      </label>
-      {message ? <p role="alert">{message}</p> : null}
-      {saved ? <p role="status">Saved.</p> : null}
+    <form onSubmit={onSubmit} className="flex flex-col gap-4">
+      <Field id={ids.name} label="Display name">
+        <input id={ids.name} name="displayName" required maxLength={200} defaultValue={initial.displayName} className={fieldClass} autoComplete="off" />
+      </Field>
+      <Field id={ids.dob} label="Date of birth (optional)">
+        <input id={ids.dob} name="dateOfBirth" type="date" defaultValue={initial.dateOfBirth} className={fieldClass} autoComplete="off" />
+      </Field>
+      <Field id={ids.grade} label="Grade level (optional)">
+        <input id={ids.grade} name="gradeLevel" maxLength={20} defaultValue={initial.gradeLevel} className={fieldClass} autoComplete="off" />
+      </Field>
+      <Field id={ids.external} label="External ID (optional)">
+        <input id={ids.external} name="externalId" maxLength={64} defaultValue={initial.externalId} className={fieldClass} autoComplete="off" />
+      </Field>
+      {message ? (
+        <Note tone="danger" role="alert">
+          {message}
+        </Note>
+      ) : null}
+      {saved ? <Note role="status">Saved.</Note> : null}
       <Button type="submit" disabled={pending}>
         {clientId ? "Save changes" : "Create client"}
       </Button>
