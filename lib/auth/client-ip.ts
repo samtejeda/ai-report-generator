@@ -61,7 +61,5 @@ export async function withResolvedClientIp(request: Request): Promise<Request> {
   headers.delete(RESOLVED_CLIENT_IP_HEADER);
   const ip = clientIp(request.headers);
   if (ip) headers.set(RESOLVED_CLIENT_IP_HEADER, ip);
-  const method = request.method;
-  const body = method === "GET" || method === "HEAD" ? undefined : await request.arrayBuffer();
-  return new Request(request.url, { method, headers, body });
+  return new Request(request, { headers });
 }
