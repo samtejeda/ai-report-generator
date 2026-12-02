@@ -1,17 +1,20 @@
 "use client";
 
 import Link from "next/link";
-import { useState, type FormEvent } from "react";
+import { useId, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
+import { Field, fieldClass } from "@/components/ui/field";
+import { linkClass } from "@/components/ui/link-style";
+import { Note } from "@/components/ui/note";
 import { authClient } from "@/lib/auth/client";
 import { captureWait, tooManyAttemptsMessage } from "@/lib/auth/rate-limit-wait";
 import { useResetWhenHidden } from "@/lib/ui/reset-when-hidden";
-import { fieldClass } from "./auth-card";
 
 export function ForgotPasswordForm() {
   const [state, setState] = useState<"idle" | "pending" | "sent" | "limited" | "failed">("idle");
   // Seconds from the 429's X-Retry-After header; null keeps this form's own generic sentence.
   const [waitSeconds, setWaitSeconds] = useState<number | null>(null);
+  const emailId = useId();
 
   // Next keeps this page alive and hidden and restores it: do not come back to "a link is on its way".
   useResetWhenHidden(() => {
@@ -42,9 +45,9 @@ export function ForgotPasswordForm() {
 
   if (state === "sent") {
     return (
-      <div className="flex flex-col gap-3 text-sm">
+      <div className="flex flex-col gap-4">
         <p>If that address has an account, a reset link is on its way. It works once and expires in 60 minutes.</p>
-        <Link href="/login" className="underline">
+        <Link href="/login" className={linkClass}>
           Back to sign in
         </Link>
       </div>
@@ -52,25 +55,24 @@ export function ForgotPasswordForm() {
   }
 
   return (
-    <form onSubmit={onSubmit} className="flex flex-col gap-3">
-      <label className="flex flex-col gap-1 text-sm">
-        Email
-        <input name="email" type="email" autoComplete="username" required className={fieldClass} />
-      </label>
+    <form onSubmit={onSubmit} className="flex flex-col gap-4">
+      <Field id={emailId} label="Email">
+        <input id={emailId} name="email" type="email" autoComplete="username" required className={fieldClass} />
+      </Field>
       {state === "limited" ? (
-        <p role="alert" className="text-sm text-red-700">
+        <Note tone="danger" role="alert">
           {tooManyAttemptsMessage(waitSeconds, "Too many requests. Wait a few minutes and try again.")}
-        </p>
+        </Note>
       ) : null}
       {state === "failed" ? (
-        <p role="alert" className="text-sm text-red-700">
+        <Note tone="danger" role="alert">
           Could not send the request. Try again.
-        </p>
+        </Note>
       ) : null}
       <Button type="submit" disabled={state === "pending"}>
         {state === "pending" ? "Sending…" : "Send reset link"}
       </Button>
-      <Link href="/login" className="text-sm underline">
+      <Link href="/login" className={linkClass}>
         Back to sign in
       </Link>
     </form>

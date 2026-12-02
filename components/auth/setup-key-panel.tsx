@@ -1,3 +1,4 @@
+import { Note } from "@/components/ui/note";
 import { SAME_PHONE_NOTE } from "@/lib/auth/mfa-setup-messages";
 import type { TotpQr } from "@/lib/auth/totp-qr";
 import { TotpQrCode } from "./totp-qr-code";
@@ -6,15 +7,15 @@ import { TotpQrCode } from "./totp-qr-code";
 // to finish without a camera or on the same phone. Shows only what it is given; keeps nothing.
 export function SetupKeyPanel({ qr, setupKey }: { qr: TotpQr | null; setupKey: string }) {
   return (
-    <div className="flex flex-col gap-3">
+    <div className="flex flex-col gap-4">
       {qr ? (
         <>
           <TotpQrCode qr={qr} />
-          <p className="text-sm">{SAME_PHONE_NOTE}</p>
+          <Note>{SAME_PHONE_NOTE}</Note>
         </>
       ) : null}
       <p className="text-sm font-medium">Setup key</p>
-      <code className="break-all rounded-md border border-zinc-300 p-2 text-sm" data-testid="setup-key">
+      <code className="break-all rounded-lg border border-border bg-soft p-3 font-mono text-base" data-testid="setup-key">
         {setupKey}
       </code>
     </div>

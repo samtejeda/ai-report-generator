@@ -2,6 +2,7 @@
 
 import { useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
+import { Note } from "@/components/ui/note";
 import { authClient } from "@/lib/auth/client";
 import {
   BACKUP_CODES_COUNT_NOTE,
@@ -67,36 +68,40 @@ export function BackupCodes() {
   }
 
   return (
-    <section className="flex flex-col gap-3 border-t border-zinc-200 pt-4 text-sm">
-      <h2 className="text-base font-semibold">Backup codes</h2>
+    <section className="flex flex-col gap-4 border-t border-border pt-card">
+      <h2 className="text-xl">Backup codes</h2>
       {codes.length > 0 ? (
         <>
           <p>{BACKUP_CODES_SAVE_PROMPT}</p>
-          <ul className="grid grid-cols-2 gap-1 rounded-md border border-zinc-300 p-2 font-mono" data-testid="new-backup-codes">
+          <ul className="grid grid-cols-2 gap-2 rounded-lg border border-border bg-soft p-4 font-mono text-base" data-testid="new-backup-codes">
             {codes.map((c) => (
               <li key={c}>{c}</li>
             ))}
           </ul>
           <div className="flex flex-wrap gap-2">
-            <Button type="button" variant="outline" onClick={onCopy}>
+            <Button type="button" variant="secondary" onClick={onCopy}>
               Copy codes
             </Button>
             <Button type="button" onClick={done}>
               I have saved them
             </Button>
           </div>
-          {copyNote ? <p role="status">{copyNote}</p> : null}
+          {copyNote ? <Note role="status">{copyNote}</Note> : null}
         </>
       ) : open ? (
-        <form ref={resetFormWhenHidden} onSubmit={onSubmit} className="flex flex-col gap-3">
+        <form ref={resetFormWhenHidden} onSubmit={onSubmit} className="flex flex-col gap-4">
           <p>{BACKUP_CODES_WARNING}</p>
           <PasswordField label="Current password" name="password" autoComplete="current-password" />
-          {message ? <p role="alert">{message}</p> : null}
+          {message ? (
+            <Note tone="danger" role="alert">
+              {message}
+            </Note>
+          ) : null}
           <div className="flex flex-wrap gap-2">
             <Button type="submit" disabled={pending}>
               {pending ? "Making…" : "Make new codes"}
             </Button>
-            <Button type="button" variant="outline" disabled={pending} onClick={() => setOpen(false)}>
+            <Button type="button" variant="secondary" disabled={pending} onClick={() => setOpen(false)}>
               Cancel
             </Button>
           </div>
@@ -105,7 +110,7 @@ export function BackupCodes() {
         <>
           <p>{BACKUP_CODES_COUNT_NOTE}</p>
           <div>
-            <Button type="button" variant="outline" onClick={() => setOpen(true)}>
+            <Button type="button" variant="secondary" onClick={() => setOpen(true)}>
               Make new backup codes
             </Button>
           </div>

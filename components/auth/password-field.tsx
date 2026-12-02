@@ -1,9 +1,10 @@
 "use client";
 
 import { useId, useState } from "react";
+import { Button } from "@/components/ui/button";
+import { Field, fieldClass } from "@/components/ui/field";
 import { passwordToggle } from "@/lib/auth/password-field";
 import { useResetWhenHidden } from "@/lib/ui/reset-when-hidden";
-import { fieldClass } from "./auth-card";
 
 // A password input with a "Show password" button. The field is type="password" until the button is
 // pressed; the choice is this component's state only (never stored) and goes back to hidden when
@@ -31,8 +32,7 @@ export function PasswordField({
   useResetWhenHidden(() => setVisible(false));
   const toggle = passwordToggle(visible, label);
   return (
-    <div className="flex flex-col gap-1 text-sm">
-      <label htmlFor={id}>{hint ? `${label} ${hint}` : label}</label>
+    <Field id={id} label={hint ? `${label} ${hint}` : label}>
       <div className="flex items-center gap-2">
         <input
           id={id}
@@ -44,10 +44,10 @@ export function PasswordField({
           maxLength={maxLength}
           className={`${fieldClass} min-w-0 flex-1`}
         />
-        <button type="button" className="shrink-0 underline" onClick={() => setVisible((v) => !v)} aria-label={toggle.buttonName} aria-controls={id}>
+        <Button type="button" variant="secondary" className="shrink-0" onClick={() => setVisible((v) => !v)} aria-label={toggle.buttonName} aria-controls={id}>
           {toggle.buttonText}
-        </button>
+        </Button>
       </div>
-    </div>
+    </Field>
   );
 }

@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
+import { Note } from "@/components/ui/note";
 import { authClient } from "@/lib/auth/client";
 import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from "@/lib/auth/config";
 import { captureWait } from "@/lib/auth/rate-limit-wait";
@@ -55,25 +56,21 @@ export function ChangePasswordForm() {
   }
 
   return (
-    <form ref={resetFormWhenHidden} onSubmit={onSubmit} className="flex flex-col gap-3 border-t border-zinc-200 pt-4">
-      <h2 className="text-base font-semibold">Change password</h2>
+    <form ref={resetFormWhenHidden} onSubmit={onSubmit} className="flex flex-col gap-4 border-t border-border pt-card">
+      <h2 className="text-xl">Change password</h2>
       <PasswordField label="Current password" name="currentPassword" autoComplete="current-password" />
       <PasswordField label="New password" hint={`(${PASSWORD_MIN_LENGTH} to ${PASSWORD_MAX_LENGTH} characters)`} name="newPassword" autoComplete="new-password" minLength={PASSWORD_MIN_LENGTH} maxLength={PASSWORD_MAX_LENGTH} />
       <PasswordField label="Repeat the new password" name="confirm" autoComplete="new-password" />
-      <label className="flex items-start gap-2 text-sm">
-        <input name="revokeOthers" type="checkbox" defaultChecked className="mt-1" />
+      <label className="flex items-start gap-3 max-sm:min-h-11">
+        <input name="revokeOthers" type="checkbox" defaultChecked className="mt-1 size-5 shrink-0 accent-primary" />
         <span>Sign out my other sessions.</span>
       </label>
       {message ? (
-        <p role="alert" className="text-sm text-red-700">
+        <Note tone="danger" role="alert">
           {message}
-        </p>
+        </Note>
       ) : null}
-      {done ? (
-        <p role="status" className="text-sm">
-          Your password was changed.
-        </p>
-      ) : null}
+      {done ? <Note role="status">Your password was changed.</Note> : null}
       <Button type="submit" disabled={pending}>
         {pending ? "Changing…" : "Change password"}
       </Button>
