@@ -321,6 +321,22 @@ One in-page dialog replaced the browser's own box in nine places and the Clear n
 | K13 | In any row above with the **keyboard only** | Tab and Shift+Tab stay inside the dialog (never reach the page behind); Enter/Space on the focused button acts; after Cancel or Esc the focus returns to the button you pressed (K10: the Clear notes button) |
 | K14 | Leave a dialog open and press the browser's Back, then forward | No dialog is open when you return |
 
+## N. Clients screens, restyled (feat/restyle-clients; not yet clicked through in a browser)
+
+The clients list, New client and the client page. Nothing they do or say changed. Needs the owner, an associate with an assigned client that has a draft report and an errored one, and an admin with a grant for that client.
+
+| # | Do | Expect |
+|---|---|---|
+| N1 | Owner opens **Clients** on a desktop window | Serif title "Clients", a solid green **New client** button, one card with a thin line between rows; each row is an underlined green name with ", grade 3" in muted text |
+| N2 | Open **New client** | A "Back to clients" link above the title, one card with four labelled boxes (Display name, Date of birth, Grade level, External ID) and one solid **Create client** button; create one with only a name, you land on its page |
+| N3 | Client page as the owner | Card with the four boxes and **Save changes**; a **Reports** card with a date link and a small status label per report (the errored one in red text and border, a draft plain); **New report**; below a thin line a red-edged **Delete client** (its question is in section K) |
+| N4 | Change a box and **Save changes**; then press it again unchanged | A boxed "Saved." note; then a boxed "Nothing to save." message |
+| N5 | Client page as the admin with a grant | A read-only card of four labelled values (label left, value right on a desktop, stacked on a phone), the Reports card without **New report**, no form |
+| N6 | Open a client you are not assigned (as the associate) or **New client** as that admin | The ordinary not-found page, nothing about the client |
+| N7 | At **375 px** wide, all of the above | No sideways scroll; 16 px margin; rows and links at least 44 px tall; boxes 40 px; the read-only values stack |
+| N8 | In **dark mode** | Dark cards with a visible edge and row lines, readable status labels (the error one is still red text and says "error") |
+| N9 | **Keyboard only** | Tab goes Back link, New client / the form boxes, Create, report links, New report, Delete client; every focus shows a green ring; Enter in a box submits |
+
 ## Results
 
 First run (owner only, 2026-10-28 to 2026-10-30): see [MANUAL-TEST-RESULTS-2026-10-28.md](MANUAL-TEST-RESULTS-2026-10-28.md). Second run, in progress: see [MANUAL-TEST-RESULTS-2026-11-20.md](MANUAL-TEST-RESULTS-2026-11-20.md). The table below is for the next run; fill it in then.
@@ -342,6 +358,7 @@ First run (owner only, 2026-10-28 to 2026-10-30): see [MANUAL-TEST-RESULTS-2026-
 | H1 to H6 | | |
 | I1 to I25 | | |
 | J1 to J11 | | |
+| N1 to N9 | | |
 | K1 to K14 | | |
 
 After the run, hand this table to the supervising session. It reads the audit log from the database (read-only) and checks that each action above left the expected `client.*`, `report.*`, `auth.*` and `authz.denied` rows, and none of them contains client text.
