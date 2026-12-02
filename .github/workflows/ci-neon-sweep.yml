@@ -1,0 +1,36 @@
+name: CI database sweep
+
+# Backstop for the per-run database branches (scripts/ci/neon-branch.mjs): every CI run deletes its own Neon
+# branch at the end (an `expires_at` 3 hours ahead is also sent; whether Neon honours it on this account is not
+# confirmed); this hourly job is the dependable backstop and deletes any `ci-run-*` CHILD
+# branch older than 4 hours that still exists (a killed runner, a failed delete). It never touches the default
+# branch, a protected branch, or a branch whose name does not start with `ci-run-`; the log prints counts only.
+# Holds the Neon API secrets (a project-scoped key for the CI project) and checks out the repository, nothing
+# else. A failed sweep marks this workflow red; GitHub emails whoever last edited the cron line. Scheduled
+# workflows are disabled after 60 days without repository activity.
+
+on:
+  schedule:
+    - cron: "23 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-neon-sweep
+  cancel-in-progress: false
+
+jobs:
+  sweep:
+    name: sweep
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Delete stale CI database branches
+        env:
+          NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
+          NEON_PROJECT_ID: ${{ secrets.NEON_PROJECT_ID }}
+        run: node scripts/ci/neon-branch.mjs sweep
