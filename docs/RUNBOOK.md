@@ -256,3 +256,5 @@ _TODO._ Expected: rotate the secret in the provider, update Vercel env, redeploy
 ## Suspected PHI exposure
 
 _TODO._ Escalate to Sam immediately; this is a stop-and-ask item and likely a legal/BAA matter.
+
+Throwaway docs-only change for the smoke-in-CI proof (closed unmerged).
