@@ -300,6 +300,20 @@ Needs a person who has not set up two-step sign-in yet: an associate the owner h
 | J10 | Finish enrollment, press **I have saved them**, then press the browser's Back button | Neither the QR code nor the key nor the backup codes are on the page; nothing was sent to any other site (Network panel shows only this site's requests) |
 | J11 | After the code step, leave the page for another page and come back before verifying | Setup starts again at the password; no QR code or key is left on the hidden page |
 
+## M. Account page, restyled (feat/restyle-account; not yet clicked through in a browser)
+
+The Account page (`/account`): change password, backup codes and sign out. Nothing they do changed; look for layout, colour and focus. Use a synthetic person who is signed in with two-step sign-in on.
+
+| # | Do | Expect |
+|---|---|---|
+| M1 | Open `/account` on a desktop window | One card, serif title "Account", "You are signed in as ...", then three sections separated by thin lines: **Change password** (serif section heading, three labelled password boxes each with a **Show** button, a checked "Sign out my other sessions." box, one solid green **Change password**), **Backup codes** (a sentence and a quiet **Make new backup codes** button) and a quiet **Sign out** button. The theme button is in the top bar only, not in the card |
+| M2 | Change the password with a wrong current password, then with two different new passwords | A boxed red-edged message in words each time; typed passwords stay in the boxes after a refusal from the server and the page does not jump |
+| M3 | Change the password correctly | A boxed "Your password was changed." note, boxes emptied |
+| M4 | **Make new backup codes**, enter the password, then **Make new codes** | The list appears in a tinted two-column box in monospace, with **Copy codes** (quiet) and **I have saved them** (the one solid button); **Copy codes** shows a boxed note; **I have saved them** removes the list. **Cancel** on the password step returns to the first state |
+| M5 | At **375 px** wide | No sideways scroll; 16 px margin; boxes 40 px, buttons at least 44 px; the two checkbox and button rows wrap, not overflow |
+| M6 | In **dark mode** | Dark surface, light text, visible box borders, section lines and focus ring; the message and note boxes are readable |
+| M7 | **Keyboard only** | Tab order follows the page top to bottom; every focus shows a green ring; Show buttons and the checkbox work with Space; Enter in a password box submits |
+
 ## Results
 
 First run (owner only, 2026-10-28 to 2026-10-30): see [MANUAL-TEST-RESULTS-2026-10-28.md](MANUAL-TEST-RESULTS-2026-10-28.md). Second run, in progress: see [MANUAL-TEST-RESULTS-2026-11-20.md](MANUAL-TEST-RESULTS-2026-11-20.md). The table below is for the next run; fill it in then.
@@ -321,5 +335,6 @@ First run (owner only, 2026-10-28 to 2026-10-30): see [MANUAL-TEST-RESULTS-2026-
 | H1 to H6 | | |
 | I1 to I25 | | |
 | J1 to J11 | | |
+| M1 to M7 | | |
 
 After the run, hand this table to the supervising session. It reads the audit log from the database (read-only) and checks that each action above left the expected `client.*`, `report.*`, `auth.*` and `authz.denied` rows, and none of them contains client text.
