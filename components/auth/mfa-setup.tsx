@@ -1,8 +1,10 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useReducer, useState, type FormEvent } from "react";
+import { useId, useReducer, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
+import { Field, fieldClass } from "@/components/ui/field";
+import { Note } from "@/components/ui/note";
 import { authClient } from "@/lib/auth/client";
 import { HOME_PATH } from "@/lib/auth/landing";
 import { AUTHENTICATOR_APP_HELP, KEY_ONLY_INSTRUCTION, SCAN_INSTRUCTION } from "@/lib/auth/mfa-setup-messages";
@@ -10,7 +12,6 @@ import { INITIAL_SETUP, setupReducer } from "@/lib/auth/mfa-setup-state";
 import { captureWait, tooManyAttemptsMessage } from "@/lib/auth/rate-limit-wait";
 import { totpQr } from "@/lib/auth/totp-qr";
 import { resetFormWhenHidden, useResetWhenHidden } from "@/lib/ui/reset-when-hidden";
-import { fieldClass } from "./auth-card";
 import { PasswordField } from "./password-field";
 import { SetupKeyPanel } from "./setup-key-panel";
 
@@ -30,6 +31,7 @@ export function MfaSetup() {
   const [{ step, setupKey, qr, backupCodes }, dispatch] = useReducer(setupReducer, INITIAL_SETUP);
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  const codeId = useId();
 
   // Next keeps this page alive and hidden and restores its state AND its DOM. The setup key, its QR
   // code and the backup codes are secrets: they must not sit in a hidden page, so leaving the page
@@ -74,15 +76,15 @@ export function MfaSetup() {
 
   if (step === "password") {
     return (
-      <form ref={resetFormWhenHidden} onSubmit={onPassword} className="flex flex-col gap-3">
-        <p className="text-sm">Two-step sign-in is required. You will need an authenticator app on your phone.</p>
-        <p className="text-sm">{AUTHENTICATOR_APP_HELP}</p>
-        <p className="text-sm">Confirm your password to begin.</p>
+      <form ref={resetFormWhenHidden} onSubmit={onPassword} className="flex flex-col gap-4">
+        <p>Two-step sign-in is required. You will need an authenticator app on your phone.</p>
+        <Note>{AUTHENTICATOR_APP_HELP}</Note>
+        <p>Confirm your password to begin.</p>
         <PasswordField label="Password" name="password" autoComplete="current-password" />
         {message ? (
-          <p role="alert" className="text-sm text-red-700">
+          <Note tone="danger" role="alert">
             {message}
-          </p>
+          </Note>
         ) : null}
         <Button type="submit" disabled={pending}>
           {pending ? "Starting…" : "Begin setup"}
@@ -93,17 +95,16 @@ export function MfaSetup() {
 
   if (step === "code") {
     return (
-      <form ref={resetFormWhenHidden} onSubmit={onCode} className="flex flex-col gap-3">
-        <p className="text-sm">{qr ? SCAN_INSTRUCTION : KEY_ONLY_INSTRUCTION}</p>
+      <form ref={resetFormWhenHidden} onSubmit={onCode} className="flex flex-col gap-4">
+        <p>{qr ? SCAN_INSTRUCTION : KEY_ONLY_INSTRUCTION}</p>
         <SetupKeyPanel qr={qr} setupKey={setupKey} />
-        <label className="flex flex-col gap-1 text-sm">
-          Code
-          <input name="code" type="text" inputMode="numeric" autoComplete="one-time-code" required className={fieldClass} />
-        </label>
+        <Field id={codeId} label="Code">
+          <input id={codeId} name="code" type="text" inputMode="numeric" autoComplete="one-time-code" required className={fieldClass} />
+        </Field>
         {message ? (
-          <p role="alert" className="text-sm text-red-700">
+          <Note tone="danger" role="alert">
             {message}
-          </p>
+          </Note>
         ) : null}
         <Button type="submit" disabled={pending}>
           {pending ? "Checking…" : "Verify and turn on"}
@@ -113,11 +114,11 @@ export function MfaSetup() {
   }
 
   return (
-    <div className="flex flex-col gap-3">
-      <p className="text-sm">
+    <div className="flex flex-col gap-4">
+      <p>
         Two-step sign-in is on. Save these backup codes somewhere safe, apart from your phone. Each works once if you lose the phone. They are shown only now.
       </p>
-      <ul className="grid grid-cols-2 gap-1 rounded-md border border-zinc-300 p-2 font-mono text-sm" data-testid="backup-codes">
+      <ul className="grid grid-cols-2 gap-2 rounded-lg border border-border bg-soft p-4 font-mono text-base" data-testid="backup-codes">
         {backupCodes.map((c) => (
           <li key={c}>{c}</li>
         ))}
