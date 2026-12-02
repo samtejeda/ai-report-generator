@@ -34,6 +34,7 @@ const PROCESS_ENV_ALLOWED = [
   "scripts/db-status.mjs", //         read-only "is this database up to date?" check; reads DATABASE_URL_UNPOOLED (owner credential) on purpose, prints only a masked endpoint name, refuses non-Neon hosts
   "scripts/ci/smoke.mjs", //          CI and local smoke test of the built app: reads TEST_DATABASE_URL and TEST_APP_ROLE_PASSWORD (scratch Neon branch only, from .env.test.local), refuses the dev endpoint, hands the server a clean environment of its own
   "scripts/ci/reset-ci-database.mjs", // CI only: reads CI_DATABASE_URL (owner credential of the CI-only Neon project) and CI_DATABASE_HOST; refuses any other host
+  "scripts/ci/neon-branch.mjs", // CI only: reads NEON_API_KEY / NEON_PROJECT_ID (project-scoped key for the CI-only Neon project), the run id and CI_DATABASE_URL; imports no package in create/delete/sweep; prints fixed messages only
   "lib/db/integration.test.ts", //    TEST_DATABASE_URL / TEST_APP_ROLE_PASSWORD (scratch Neon branch, tests only)
   "lib/auth/auth.integration.test.ts", // same TEST_* variables, for the auth flows
   "lib/auth/authz.integration.test.ts", // same TEST_* variables; also sets the runtime variables the real route modules read, pointed at the scratch branch
