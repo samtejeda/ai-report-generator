@@ -557,25 +557,113 @@ describe("main (the CLI)", () => {
 
 describe("the workflow wiring (static checks of ci.yml)", () => {
   const ci = fs.readFileSync(path.resolve(import.meta.dirname, "../../.github/workflows/ci.yml"), "utf8");
-  const tests = ci.slice(ci.indexOf("  integration-tests:"), ci.indexOf("\n  integration:\n"));
+  /** The text of one job: from its `  name:` line to the next job at the same indent. */
+  const job = (name: string) => {
+    const start = ci.indexOf(`\n  ${name}:\n`);
+    expect(start, `job ${name} exists`).toBeGreaterThan(-1);
+    const rest = ci.slice(start + 1);
+    const next = rest.slice(1).search(/\n  [a-z][a-z-]*:\n/);
+    return next === -1 ? rest : rest.slice(0, next + 1);
+  };
+  const tests = job("integration-tests");
+  const smoke = job("smoke");
+  const aggregator = job("integration");
+  const stepsOf = (text: string) => text.slice(text.indexOf("    steps:")).split(/\n      - /).slice(1);
+  const stepNamed = (text: string, fragment: string) => {
+    const found = stepsOf(text).filter((st) => (fragment.endsWith("$") ? st.split("\n")[0] === `name: ${fragment.slice(0, -1)}` : st.split("\n")[0].includes(fragment)));
+    expect(found.length, `one step named like "${fragment}"`).toBe(1);
+    return found[0];
+  };
+
   it("the NAME_PREFIX the workflow's guards rely on is ci-run-", () => expect(NAME_PREFIX).toBe("ci-run-"));
-  it("the integration-tests job no longer reads the old shared-database secrets", () => {
-    expect(tests).not.toContain("secrets.CI_DATABASE_URL");
-    expect(tests).not.toContain("secrets.CI_DATABASE_HOST");
+  it("neither job reads the old shared-database secrets", () => {
+    for (const text of [tests, smoke]) {
+      expect(text).not.toContain("secrets.CI_DATABASE_URL");
+      expect(text).not.toContain("secrets.CI_DATABASE_HOST");
+    }
   });
-  it("the Neon API key is visible to the create and delete steps only", () => {
-    const uses = [...tests.matchAll(/secrets\.NEON_API_KEY/g)].length;
-    expect(uses).toBe(3); // the settings check, create, delete
+  it("the Neon API key is visible to the settings check, create and delete steps only (both jobs)", () => {
+    for (const text of [tests, smoke]) {
+      const holders = stepsOf(text).filter((st) => st.includes("NEON_API_KEY"));
+      expect(holders.map((st) => st.split("\n")[0]).sort()).toEqual(
+        [...stepsOf(text).map((st) => st.split("\n")[0])].filter((n) => /Require the CI database settings|Create this run's|Delete this run's/.test(n)).sort(),
+      );
+      expect(holders.length).toBe(3);
+      for (const st of holders) expect(st).toMatch(/run: (node scripts\/ci\/neon-branch\.mjs (create|delete)|\|)/);
+    }
     const afterInstall = tests.slice(tests.indexOf("- name: Install"));
-    const installStep = afterInstall.slice(0, afterInstall.indexOf("\n      #"));
-    expect(installStep).not.toContain("NEON");
+    expect(afterInstall.slice(0, afterInstall.indexOf("\n      #"))).not.toContain("NEON");
     const testSteps = tests.slice(tests.indexOf("Integration tests (database layer)"), tests.indexOf("Delete this run's database branch"));
     expect(testSteps.length).toBeGreaterThan(1000); // the thirteen suite steps
     expect(testSteps).not.toContain("NEON");
   });
-  it("the database is deleted in a step that runs always(), and the group is per ref with cancel-in-progress", () => {
+  it("the integration database is deleted in a step that runs always(), and the group is per ref with cancel-in-progress", () => {
     expect(tests).toMatch(/if: \$\{\{ always\(\) \}\}[\s\S]*neon-branch\.mjs delete/);
     expect(tests).toMatch(/group: integration-\$\{\{ github\.event_name \}\}-\$\{\{ github\.ref \}\}\s+cancel-in-progress: true/);
     expect(tests).not.toContain("group: integration-db");
+  });
+
+  describe("the smoke job", () => {
+    it("takes the second branch: the suffix `smoke` for create AND delete, so the two jobs never share or delete each other's branch", () => {
+      expect(smoke).toMatch(/env:\s+# [^\n]*\n\s+NEON_BRANCH_SUFFIX: smoke\n/);
+      expect(tests).not.toContain("NEON_BRANCH_SUFFIX");
+      expect(branchName(ENV, "smoke")).not.toBe(branchName(ENV));
+    });
+    it("has the same gate as integration-tests: needs the scope job, skipped on a docs-only change", () => {
+      expect(smoke).toContain("needs: integration-scope");
+      expect(smoke).toContain("if: needs.integration-scope.outputs.docs_only != 'true'");
+    });
+    it("deletes its branch in an always() step, own concurrency group per ref with cancel-in-progress", () => {
+      const del = stepNamed(smoke, "Delete this run's smoke database branch");
+      expect(del).toContain("if: ${{ always() }}");
+      expect(del).toContain("neon-branch.mjs delete");
+      expect(smoke).toMatch(/group: smoke-\$\{\{ github\.event_name \}\}-\$\{\{ github\.ref \}\}\s+cancel-in-progress: true/);
+    });
+    it("migrates and verifies its branch before the smoke step, and the smoke step never sees the Neon key", () => {
+      const names = stepsOf(smoke).map((st) => st.split("\n")[0]);
+      const at = (fragment: string) => names.findIndex((n) => n.includes(fragment));
+      expect(at("Create this run's smoke")).toBeLessThan(at("Reset the CI database"));
+      expect(at("Reset the CI database")).toBeLessThan(at("Apply migrations"));
+      expect(at("Apply migrations")).toBeLessThan(at("Verify the database"));
+      expect(at("Verify the database")).toBeLessThan(at("Smoke test of the built app (next start)"));
+      expect(at("Generate the throwaway role password")).toBeLessThan(at("Smoke test of the built app (next start)"));
+      for (const st of stepsOf(smoke).filter((x) => x.includes("npm run smoke"))) {
+        expect(st).not.toContain("NEON");
+        expect(st).not.toMatch(/\bCI:/); // CI must stay what Actions sets (true), it hides log excerpts
+        expect(st).toContain("TEST_DATABASE_URL: ${{ env.CI_DATABASE_URL }}");
+      }
+    });
+    it("runs `next start` only on pull requests and adds `--both` on every other event (nightly, manual)", () => {
+      const pr = stepNamed(smoke, "Smoke test of the built app (next start)$");
+      expect(pr).toContain("if: ${{ github.event_name == 'pull_request' }}");
+      expect(pr).toMatch(/run: npm run smoke\n/);
+      const rest = stepNamed(smoke, "next start, then next dev");
+      expect(rest).toContain("if: ${{ github.event_name != 'pull_request' }}");
+      expect(rest).toContain("run: npm run smoke -- --both");
+    });
+    it("uploads nothing: no artifact, no build log, no step summary of server output", () => {
+      expect(smoke).not.toContain("upload-artifact");
+      expect(smoke).not.toContain("GITHUB_STEP_SUMMARY");
+    });
+  });
+
+  describe("the required `integration` check", () => {
+    it("keeps its name and waits for the scope job, the integration job AND the smoke job", () => {
+      expect(aggregator).toContain("name: integration\n");
+      expect(aggregator).toContain("needs: [integration-scope, integration-tests, smoke]");
+    });
+    it("on a docs-only change both jobs must be skipped; on the full path both must have succeeded", () => {
+      const script = aggregator.slice(aggregator.indexOf("run: |"));
+      const docs = script.slice(script.indexOf('if [ "$DOCS_ONLY" = "true" ]'), script.indexOf("else\n"));
+      expect(docs).toContain('"$TESTS" != "skipped"');
+      expect(docs).toContain('"$SMOKE" != "skipped"');
+      const full = script.slice(script.indexOf("else\n"));
+      expect(full).toContain('"$TESTS" != "success"');
+      expect(full).toContain('"$SMOKE" != "success"');
+      expect(aggregator).toContain("SMOKE: ${{ needs.smoke.result }}");
+    });
+    it("is not skipped by a failed or cancelled dependency (it must run to report)", () => {
+      expect(aggregator).toContain("!cancelled()");
+    });
   });
 });
