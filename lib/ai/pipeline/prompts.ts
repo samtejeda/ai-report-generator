@@ -54,6 +54,14 @@ export const FILTER_INSTRUCTIONS = [
 export const EXTRACT_FORMAT_EXAMPLE =
   '{"observations":["Example observation"],"test_scores":[{"instrument":"Example Test","name":"Example Index","value":"100"}],"quotes":["Example quote"],"family_context":[]}';
 
+/**
+ * The version of the extract prompt, part of the extraction cache key (extractionCacheKey in
+ * lib/ai/inference.ts): a stored extraction is reused only for the same notes, the same prompt
+ * version and the same worker model. Bump it whenever EXTRACT_INSTRUCTIONS or EXTRACT_FORMAT_EXAMPLE
+ * change; prompts.test.ts pins a hash of both to this value and fails until you do.
+ */
+export const EXTRACT_PROMPT_VERSION = "extract-v1";
+
 export const EXTRACT_INSTRUCTIONS = [
   "Task: extraction only. Reply with one JSON object and nothing else, with exactly these keys, each an array:",
   '"observations" (strings), "test_scores" (objects with the string keys "instrument", "name" and "value"), "quotes" (strings), "family_context" (strings).',
