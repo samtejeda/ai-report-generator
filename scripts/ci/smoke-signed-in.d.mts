@@ -1,0 +1,25 @@
+export const SIGNED_IN_IDS: readonly string[];
+export const SIGNED_IN_COUNT: number;
+export const SIGN_IN_PATH: string;
+export const ENABLE_PATH: string;
+export const VERIFY_PATH: string;
+export const SIGN_OUT_PATH: string;
+export const PASSWORD_ONLY_STATUS: number;
+export const REDIRECT_DIGEST: RegExp;
+export function isRevokedPageAnswer(answer: { status: number | null; location?: string | null; text: string }): boolean;
+export const ACCOUNT_TEXT: RegExp;
+export function parseEnableBody(text: string): { secret: string; backupCodes: string[] } | null;
+export function isEmptyClientList(text: string): boolean;
+export function runSignedIn(io: {
+  base: string;
+  origin: string;
+  hop: string;
+  credentials: { email: string; password: string };
+  mask: { add: (...values: (string | undefined)[]) => void };
+  log: (line: string) => void;
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+  isAlive?: () => boolean;
+  countSessions?: () => Promise<number>;
+  now?: () => number;
+}): Promise<{ id: string; ok: boolean; reason?: string }[]>;
