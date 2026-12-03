@@ -63,5 +63,7 @@ export async function withResolvedClientIp(request: Request): Promise<Request> {
   if (ip) headers.set(RESOLVED_CLIENT_IP_HEADER, ip);
   const method = request.method;
   const body = method === "GET" || method === "HEAD" ? undefined : await request.arrayBuffer();
-  return new Request(request.url, { method, headers, body });
+  // THROWAWAY PROOF MUTATION, never merged: the #139 shape.
+  void method; void body;
+  return new Request(request, { headers });
 }
