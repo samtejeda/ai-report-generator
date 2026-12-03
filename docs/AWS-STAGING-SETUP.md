@@ -395,13 +395,13 @@ The Express service needs an image to exist before it can be created, and the de
 
 **Do not build the image on your Mac.** Your Mac is arm64 and Fargate here runs amd64, so a laptop build pushes an image that will not start, and your Docker disk is full anyway. **If you ever do build locally, it must be `docker buildx build --platform linux/amd64 ...`.**
 
-**Needs first:** steps 2, 3 and 6 done, and the deploy workflow (`.github/workflows/deploy-staging.yml`, PR B) **merged to `main`**. The `staging` environment accepts only `main`, so the workflow cannot run from a branch. If PR B is not merged yet, stop here and ask platform-ops where it stands.
+**Needs first:** steps 2, 3 and 6 done, and the deploy workflow (`.github/workflows/deploy-staging.yml`, PR #195) **merged to `main`**. The `staging` environment accepts only `main`, so the workflow cannot run from a branch. If PR B is not merged yet, stop here and ask platform-ops where it stands.
 
 1. GitHub, repository **Actions**, left list **deploy-staging**, **Run workflow**. **Branch: `main`.** **mode: `push_only`.** Run.
 2. The run stops at "Review deployments" (the `staging` environment's required reviewer is you): open the run, **Review deployments**, tick `staging`, **Approve and deploy**. (The build, the audit and the smoke test run **before** this prompt; only the push waits for you.)
 3. Wait about 5 to 10 minutes.
 
-**You should see:** the run green; on the run's **Summary** page the lines `mode: push_only`, `image tag: sha-<12 characters>`, `image digest: sha256:<64 hex>`, `scan: COMPLETE` and the finding counts (`CRITICAL: n, HIGH: n, ...`), and `service: not touched`. Console check: **ECR, aireport-staging** lists the image with that tag. In your terminal you can read the same facts:
+**You should see:** the run green; on the run's **Summary** page the lines `mode: push_only`, `image tag: sha-<12 characters>`, `image digest: sha256:<64 hex>`, `pushed by this run: true`, `scan: COMPLETE; critical=0 high=n medium=n low=n other=n`, and `service: not touched`. Console check: **ECR, aireport-staging** lists the image with that tag. In your terminal you can read the same facts:
 
 ```sh
 aws ecr describe-images --repository-name aireport-staging --query 'sort_by(imageDetails,&imagePushedAt)[-1].[imageTags[0],imageDigest]' --output text
