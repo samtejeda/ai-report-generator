@@ -45,7 +45,7 @@ RUN groupadd --system --gid 10001 app \
  && mkdir -p /app/.next/cache \
  && chown 10001:10001 /app/.next/cache
 COPY --from=build /app/.next/standalone ./
-COPY --from=build /app/.next/static ./.next/static
+# THROWAWAY PROOF MUTATION, never merged: the static assets are not copied.
 COPY --from=build /app/public ./public
 USER 10001:10001
 EXPOSE 3000
