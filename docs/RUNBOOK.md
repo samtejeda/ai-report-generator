@@ -241,6 +241,23 @@ The practice **owner** invites an **associate** by email; the invitee sets their
 
 `SELECT purge_client(<org_uuid>, <client_uuid>)` (via `tenantDb(ctx).purgeClient(id)`; the function refuses an organization other than the transaction's tenant) deletes the client and all derived rows and returns per-table counts; it is not wired to any route and **needs Sam's explicit approval before it touches anything but synthetic data**. `audit_log` is never touched. Purged data persists in Neon history/backups until the retention window passes: a wording question for the privacy lawyer (see PROGRESS pre-launch checklist).
 
+## Local model path on a laptop (Ollama, forwarder, Tailscale)
+
+The app never calls `localhost:11434`. It calls the practice's `inference_endpoint` (`https://<machine>.<tailnet>.ts.net`), so a laptop needs three things running, in this order:
+
+1. **Ollama** (a background service, normally always on): `brew services start ollama`; `ollama list` shows `qwen3:4b-instruct` and `qwen3:1.7b`.
+2. **The forwarder**, started by hand in its own terminal window and left open: `npm run model:forward` (`scripts/dev/ollama-host-proxy.mjs`). Why: Ollama answers 403 to any request whose Host header is not localhost-like, and `tailscale serve` passes the `*.ts.net` name as the Host. The forwarder listens on `127.0.0.1:11435` only (never the network), rewrites Host to localhost, drops Origin and passes everything, streaming included, to Ollama on `127.0.0.1:11434`. It stops when the window closes or the Mac restarts.
+3. **Tailscale serve** pointing at the forwarder (set once, it survives restarts): `tailscale serve --bg --https=443 http://127.0.0.1:11435` (tailnet only, never Funnel). Check with `tailscale serve status`: it must show `proxy http://127.0.0.1:11435`.
+
+**Symptom: Generate answers "The model did not answer. Nothing was saved." (a 502 in about 1.5 seconds).** The fast failure means the path is broken, not that the model is slow (a slow model fails at the 120 s call limit instead). Check from the outside in:
+
+- `curl -s -m 8 -o /dev/null -w "%{http_code}\n" https://<machine>.<tailnet>.ts.net/v1/models` should print `200`. A `502` means nothing is listening on `127.0.0.1:11435`: start the forwarder.
+- `curl -s -m 5 -o /dev/null -w "%{http_code}\n" http://127.0.0.1:11435/v1/models` should print `200`. If it does not, the forwarder is up but Ollama is not: `brew services start ollama`.
+- `npm run model:forward` printing `port 11435 is already in use` means a forwarder is already running; leave it.
+- With no endpoint set on the practice the answer is a 409 (no endpoint), not this one.
+
+Not done yet: starting the forwarder automatically at login (a launchd job). It is a dev laptop helper only; the practice owner's machine and AWS use their own endpoint setup.
+
 ## Inference endpoint down (Ollama / tunnel)
 
 _TODO._ Expected: the health endpoint reports the org's endpoint as unavailable; generation returns a clear error; **no silent cloud LLM fallback**. Steps: check Ollama on the host, check Tailscale status, check endpoint registered on the organization record.
