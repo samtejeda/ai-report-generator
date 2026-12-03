@@ -18,7 +18,13 @@ export type Check = {
 export type Hops = { wrongPassword: string; signOut: string; crossSite: string; burst: string; emptyEntry: string; longHeader: string; ipv6: string; signedIn: string };
 export type LogFinding = { line: number; category: string; text: string };
 export type Cookie = { name: string; value: string; secure: boolean; httpOnly: boolean; maxAge: number | null; expires: number | null };
-export type Options = { dev: boolean; both: boolean; skipBuild: boolean; readOnly: boolean; base: string | null };
+export type Options = { dev: boolean; both: boolean; skipBuild: boolean; readOnly: boolean; base: string | null; image: string | null };
+export const IMAGE_CHECK_COUNT: number;
+export const CONTAINER_PORT: number;
+export function dockerRunArgs(io: { image: string; name: string; port: number; envFile: string }): string[];
+export function envFileText(env: Record<string, string>): string;
+export function isImageReference(ref: unknown): boolean;
+export function findStaticAssetPath(html: string): string | null;
 export function scanServerLog(text: string, exemptions?: readonly string[]): LogFinding[];
 export function isServerError(status: unknown): boolean;
 export function matchExpectation(expect: Expectation, observed: Observed): { ok: boolean; reason?: string };

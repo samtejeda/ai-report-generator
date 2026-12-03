@@ -7,6 +7,8 @@
 //   --dev                    the `npx next dev -p <port>` pass only (no build)
 //   --both                   build, the `next start` pass, then the `next dev` pass
 //   --skip-build             reuse the existing .next build
+//   --image <ref>            run the container image <ref> (docker run, the way the platform runs it: read-only root,
+//                            no capabilities, 1 GB) instead of `next start`, and add the image-only check i1; builds nothing
 //   --base <url>             run against a server that is already up (starts nothing; a local server needs
 //                            TRUSTED_PROXY_HOPS=1); a non-local base needs --read-only
 //   --read-only              only the checks that change nothing (GET requests)
@@ -28,7 +30,7 @@
 //
 // The output of a CI run is PUBLIC: this prints fixed messages only (check id, method, path, status), and every
 // printed line goes through the masker. Server and build output go to files, never to the console.
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
@@ -40,11 +42,15 @@ import {
   checkBase,
   createMasker,
   describeExpectation,
+  dockerRunArgs,
+  envFileText,
   evaluateRun,
   makeHops,
   matchExpectation,
   parseArgs,
   pointsAtDevDatabase,
+  findStaticAssetPath,
+  IMAGE_CHECK_COUNT,
   scanServerLog,
   selectChecks,
 } from "./smoke-lib.mjs";
@@ -99,6 +105,42 @@ export async function runChecks({ base, checks, fetchImpl = fetch, log, isAlive 
 }
 
 /**
+ * The image-only check, id i1: a page of the container refers to a script or stylesheet under /_next/static/, and the
+ * container serves it (200, not empty, a script or stylesheet content type). A standalone image that forgot to copy
+ * `.next/static` answers every page with 200 and serves no asset, so the app is blank and no public check notices.
+ * Prints a fixed label for the asset (its real name is a content hash), never a body.
+ * @param {{ base: string, fetchImpl?: typeof fetch, log: (line: string) => void, timeoutMs?: number }} io
+ * @returns {Promise<{ id: string, ok: boolean, reason?: string }[]>}
+ */
+export async function runImageChecks({ base, fetchImpl = fetch, log, timeoutMs = REQUEST_TIMEOUT_MS }) {
+  let status = null;
+  let reason;
+  try {
+    const page = await fetchImpl(`${base}/login`, { redirect: "manual", signal: AbortSignal.timeout(timeoutMs) });
+    const html = await page.text().catch(() => "");
+    const assetPath = page.status === 200 ? findStaticAssetPath(html) : null;
+    if (assetPath === null) {
+      status = page.status;
+      reason = page.status === 200 ? "body_mismatch" : "unexpected_status";
+    } else {
+      const asset = await fetchImpl(`${base}${assetPath}`, { redirect: "manual", signal: AbortSignal.timeout(timeoutMs) });
+      status = asset.status;
+      const bytes = (await asset.arrayBuffer().catch(() => new ArrayBuffer(0))).byteLength;
+      const type = asset.headers.get("content-type") ?? "";
+      if (status !== 200) reason = "unexpected_status";
+      else if (bytes === 0 || !/javascript|css/.test(type)) reason = "body_mismatch";
+    }
+  } catch {
+    status = null;
+    reason = "no_response";
+  }
+  const ok = reason === undefined;
+  const answer = status === null ? "no response" : String(status);
+  log(ok ? `PASS i1 GET /_next/static/<asset> -> ${answer}` : `FAIL i1 GET /_next/static/<asset> -> ${answer} (expected 200, a script or stylesheet) [${reason}]`);
+  return [{ id: "i1", ok, reason }];
+}
+
+/**
  * One request before the manifest, so a cold database (a fresh Neon branch, its compute starting) is paid for here
  * and not by the first real check, which would then time out at 60 s for a reason that is not a bug. `GET /api/health`
  * reaches the database. It is NOT a check: it adds nothing to the verdict or the count of 27, and it never throws
@@ -131,6 +173,7 @@ export async function warmUp({ base, fetchImpl = fetch, log, label, timeoutMs = 
  *   isAlive?: () => boolean, finish?: () => Promise<{ logText: string, serverExit: { code: number | null, signal: string | null } | null }>,
  *   timeoutMs?: number, warmUpTimeoutMs?: number, clock?: () => number,
  *   signedIn?: { credentials: { email: string, password: string }, countSessions?: () => Promise<number>, now?: () => number },
+ *   image?: boolean,
  * }} io
  * @returns {Promise<{ exitCode: number, problems: string[], results: { id: string, ok: boolean }[] }>}
  */
@@ -151,10 +194,13 @@ export async function runSmoke(io) {
   const manifest = selectChecks(buildManifest({ origin: base.origin, runId, hops }), readOnly);
   // The signed-in checks write (sign-in, enrollment, sign-out) and need a database: never in a read-only run.
   const signedIn = readOnly ? undefined : io.signedIn;
-  const expectedCount = manifest.length + (signedIn ? SIGNED_IN_COUNT : 0);
+  // The image-only check reads one page and one asset: no write, so it also runs in a read-only pass.
+  const imageChecks = Boolean(io.image);
+  const expectedCount = manifest.length + (imageChecks ? IMAGE_CHECK_COUNT : 0) + (signedIn ? SIGNED_IN_COUNT : 0);
   say(`${label}: ${expectedCount} checks against ${base.origin}${readOnly ? " (read-only)" : ""}`);
   await warmUp({ base: base.origin, fetchImpl: io.fetchImpl, log: say, label, clock: io.clock, timeoutMs: io.warmUpTimeoutMs });
   const results = await runChecks({ base: base.origin, checks: manifest, fetchImpl: io.fetchImpl, log: say, isAlive: io.isAlive, timeoutMs: io.timeoutMs });
+  if (imageChecks) results.push(...(await runImageChecks({ base: base.origin, fetchImpl: io.fetchImpl, log: say, timeoutMs: io.timeoutMs })));
   if (signedIn) {
     results.push(
       ...(await runSignedIn({
@@ -245,6 +291,38 @@ function startServer({ mode, port, env, logFile, cwd }) {
   return { child, state, stop };
 }
 
+/** A file only its owner can read or write (the container's settings hold the role URLs for the length of one run). */
+export function writePrivateFile(file, text) {
+  fs.writeFileSync(file, text, { mode: 0o600 });
+  fs.chmodSync(file, 0o600); // an existing file keeps its old mode through writeFileSync
+}
+
+/** Starts the container image the way startServer starts `next start`. Stopping it is `docker stop` (SIGTERM, then SIGKILL after the grace period). */
+function startContainer({ image, name, port, envFile, logFile }) {
+  const fd = fs.openSync(logFile, "a");
+  const child = spawn("docker", dockerRunArgs({ image, name, port, envFile }), { stdio: ["ignore", fd, fd] });
+  const state = { exit: /** @type {{ code: number | null, signal: string | null } | null} */ (null) };
+  child.on("exit", (code, signal) => {
+    state.exit = { code, signal };
+  });
+  child.on("error", () => {
+    state.exit = { code: null, signal: "spawn_error" };
+  });
+  const doStop = async () => {
+    const early = state.exit;
+    if (!early) {
+      spawnSync("docker", ["stop", "--time", "15", name], { stdio: "ignore" });
+      for (let i = 0; i < 200 && !state.exit; i++) await sleep(100);
+      if (!state.exit) spawnSync("docker", ["rm", "--force", name], { stdio: "ignore" });
+    }
+    fs.closeSync(fd);
+    return early;
+  };
+  let stopped = null;
+  const stop = () => (stopped ??= doStop());
+  return { child, state, stop };
+}
+
 async function waitReady(base, state, timeoutMs) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -294,7 +372,7 @@ async function provisionSignedIn(pool, mask) {
 export async function main(argv) {
   const parsed = parseArgs(argv);
   if (!parsed.ok) {
-    console.log(`smoke: usage error (${parsed.reason}). Flags: --dev | --both, --skip-build, --base <url> [--read-only], --read-only`);
+    console.log(`smoke: usage error (${parsed.reason}). Flags: --dev | --both | --image <ref>, --skip-build, --base <url> [--read-only], --read-only`);
     return 2;
   }
   const o = parsed.options;
@@ -335,7 +413,8 @@ export async function main(argv) {
   const mask = createMasker([ownerUrl, password, appUrl, authUrl, authSecret, process.env.TEST_DATABASE_URL_UNPOOLED]);
   const say = (line) => console.log(mask(line));
 
-  const wantStart = !o.dev;
+  const wantImage = o.image !== null;
+  const wantStart = !o.dev && !wantImage;
   const wantDev = o.dev || o.both;
   const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "smoke-"));
   const envFor = (port) =>
@@ -378,13 +457,24 @@ export async function main(argv) {
       }
     }
 
-    const passes = [...(wantStart ? ["start"] : []), ...(wantDev ? ["dev"] : [])];
+    const passes = [...(wantStart ? ["start"] : []), ...(wantDev ? ["dev"] : []), ...(wantImage ? ["image"] : [])];
     for (const mode of passes) {
       const port = await freePort();
       const base = `http://localhost:${port}`;
       const logFile = path.join(workDir, `server-${mode}.log`);
-      const label = `smoke(next ${mode})`;
-      const server = startServer({ mode, port, env: envFor(port), logFile, cwd });
+      const label = mode === "image" ? "smoke(container)" : `smoke(next ${mode})`;
+      let server;
+      if (mode === "image") {
+        // The container gets its settings from a file in the work directory (mode 600, removed with it), never from the
+        // command line: the same variables the server pass gets, minus the host's PATH and the port (the image sets its own).
+        const hostOnly = new Set(["PATH", "HOME", "TMPDIR", "LANG", "USER", "SHELL", "PORT"]);
+        const settings = Object.fromEntries(Object.entries(envFor(port)).filter(([key]) => !hostOnly.has(key)));
+        const envFile = path.join(workDir, "container.env");
+        writePrivateFile(envFile, envFileText(settings));
+        server = startContainer({ image: o.image, name: `smoke-${randomBytes(4).toString("hex")}`, port, envFile, logFile });
+      } else {
+        server = startServer({ mode, port, env: envFor(port), logFile, cwd });
+      }
       active = server.child;
       let result;
       try {
@@ -416,6 +506,7 @@ export async function main(argv) {
           mask,
           showExcerpts,
           signedIn,
+          image: mode === "image",
           isAlive: () => server.state.exit === null,
           finish: async () => {
             const serverExit = await server.stop();
