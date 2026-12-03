@@ -73,7 +73,8 @@ export async function resolveSession(headers: Headers, deps: ResolveDeps): Promi
     return null;
   }
   if (!user.emailVerified) return null;
-  if (!user.twoFactorEnabled && !deps.allowUnenrolled) return null;
+  // THROWAWAY PROOF MUTATION, never merged: the MFA gate is gone.
+  void deps.allowUnenrolled;
 
   const lastTouched = new Date(session.updatedAt).getTime();
   if (now.getTime() - lastTouched >= SESSION_SLIDE_INTERVAL_SECONDS * 1000) {
