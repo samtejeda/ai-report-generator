@@ -1,46 +1,42 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { Suspense } from "react";
+import { Card } from "@/components/ui/card";
+import { linkClass } from "@/components/ui/link-style";
+import { Page } from "@/components/ui/page";
 import { requireRole } from "@/lib/auth/guard";
 
 export const metadata: Metadata = { title: "Practice", robots: { index: false } };
 
-// Plain, unstyled (two-pass UI). Layer 3: the page checks the role itself.
+// Layer 3: the page checks the role itself. One card, one row per place, a thin line between.
 async function AdminLinks() {
   await requireRole("owner");
   return (
-    <ul className="flex flex-col gap-2 text-sm">
-      <li>
-        <Link href="/admin/users" className="underline">
-          People
-        </Link>
-      </li>
-      <li>
-        <Link href="/admin/invitations" className="underline">
-          Invite an associate
-        </Link>
-      </li>
-      <li>
-        <Link href="/admin/assignments" className="underline">
-          Client assignments
-        </Link>
-      </li>
-      <li>
-        <Link href="/admin/inference-endpoint" className="underline">
-          Inference endpoint
-        </Link>
-      </li>
-    </ul>
+    <Card className="p-0">
+      <ul className="divide-y divide-border">
+        {[
+          ["/admin/users", "People"],
+          ["/admin/invitations", "Invite an associate"],
+          ["/admin/assignments", "Client assignments"],
+          ["/admin/inference-endpoint", "Inference endpoint"],
+        ].map(([href, label]) => (
+          <li key={href} className="px-card py-1">
+            <Link href={href} className={linkClass}>
+              {label}
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </Card>
   );
 }
 
 export default function AdminPage() {
   return (
-    <main className="mx-auto flex max-w-2xl flex-col gap-3 p-6">
-      <h1 className="text-xl font-semibold">Practice</h1>
-      <Suspense fallback={<p className="text-sm">Loading…</p>}>
+    <Page title="Practice">
+      <Suspense fallback={<p className="text-muted-foreground">Loading…</p>}>
         <AdminLinks />
       </Suspense>
-    </main>
+    </Page>
   );
 }

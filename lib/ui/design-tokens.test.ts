@@ -126,12 +126,7 @@ function hasRawColour(file: string): boolean {
  * its files from this list, and the test below fails if a file is on it but already clean, so the
  * list can only shrink. The last restyle PR leaves it empty.
  */
-const NOT_YET_RESTYLED = [
-  "app/(app)/admin/assignments/page.tsx",
-  "components/admin/change-role-form.tsx",
-  "components/admin/invitation-row.tsx",
-  "components/admin/user-row.tsx",
-];
+const NOT_YET_RESTYLED: string[] = [];
 
 describe("components use design tokens only", () => {
   const files = [...sourceFiles("app"), ...sourceFiles("components")];
