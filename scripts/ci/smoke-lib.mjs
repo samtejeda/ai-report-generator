@@ -135,14 +135,24 @@ export function cookieHeader(/** @type {Map<string, string>} */ jar) {
  * @param {readonly (string | undefined)[]} secrets
  */
 export function createMasker(secrets) {
-  const known = [...new Set(secrets.filter((s) => typeof s === "string" && s.length >= 4))].sort((a, b) => b.length - a.length);
-  return (/** @type {string} */ text) => {
+  /** @type {string[]} */
+  let known = [];
+  /** Learn more secrets later (the signed-in checks meet an authenticator secret and cookies mid-run). Longest first, so one that contains another is hidden whole. */
+  const add = (/** @type {(string | undefined)[]} */ ...values) => {
+    known = [...new Set([...known, ...values.filter((s) => typeof s === "string" && s.length >= 4)])].sort((a, b) => b.length - a.length);
+  };
+  add(...secrets);
+  const mask = (/** @type {string} */ text) => {
     let out = String(text);
     for (const secret of known) out = out.split(secret).join("***");
     out = out.replace(/postgres(?:ql)?:\/\/[^\s"'<>]+/gi, "postgres://***");
-    out = out.replace(/[A-Za-z0-9+/_=-]{32,}/g, "***");
+    // A long run with at least one digit or capital letter: a token, never one of our own fixed lowercase paths
+    // such as /api/auth/two-factor/verify-totp (32 characters, no digit, no capital).
+    out = out.replace(/(?=[A-Za-z0-9+/_=-]*[A-Z0-9])[A-Za-z0-9+/_=-]{32,}/g, "***");
     return out;
   };
+  mask.add = add;
+  return mask;
 }
 
 // ---- the request manifest --------------------------------------------------------------------------
@@ -179,6 +189,9 @@ export function makeHops(rng = Math.random) {
     emptyEntry: v4("203.0.113"),
     longHeader: v4("198.51.100"),
     ipv6: `2001:db8::${(1 + Math.floor(rng() * 0xfffe)).toString(16)}`,
+    // Last: added after the others so a fixed rng keeps giving them the same addresses. The signed-in checks send
+    // about five requests from it (sign-in, enable, verify): well inside the 10-per-15-minutes limits.
+    signedIn: v4("198.51.100"),
   };
 }
 
