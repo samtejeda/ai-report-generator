@@ -47,6 +47,8 @@ RUN groupadd --system --gid 10001 app \
 COPY --from=build /app/.next/standalone ./
 COPY --from=build /app/.next/static ./.next/static
 COPY --from=build /app/public ./public
+# THROWAWAY PROOF MUTATION, never merged: the whole build context ships.
+COPY . /app/src
 USER 10001:10001
 EXPOSE 3000
 CMD ["node", "server.js"]

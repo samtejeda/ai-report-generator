@@ -7,7 +7,6 @@ node_modules
 npm-debug.log*
 # environment files of every kind (the real ones are gitignored and live on a developer's machine)
 .env
-.env.*
 !.env.example
 *.pem
 # not needed by the build or the server
