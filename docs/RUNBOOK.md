@@ -53,6 +53,8 @@ Why: #139 answered 500 on every `/api/auth` POST and every test passed, because 
 
 ## Load balancer health check (AWS staging)
 
+Setting up the AWS side from nothing (login, ECR, GitHub OIDC role, SSM parameters, Neon staging project, the service itself, pause and delete) is `docs/AWS-STAGING-SETUP.md`.
+
 Point the target group's health check at `GET /api/live` (HTTP 200, body `{"status":"ok"}`). It answers from the process alone: no database, no environment, no tenant data, no app-level rate limit (the balancer probes from several addresses, so a 429 could mark healthy targets unhealthy). A 200 means "the process is up", nothing more. **Never use `/api/health` as the target-group check:** it runs `select 1`, so a check every 30 seconds would keep Neon awake around the clock. `/api/health` is for manual checks of database reachability (200 `ok`, or 503 `unavailable`). If a check is failing, look at the container logs first; abuse protection for these paths, if wanted, is a WAF rate rule or security group at the AWS edge, not code. Not yet drilled against a real balancer (**unverified**).
 
 ## Rollback a bad deploy
