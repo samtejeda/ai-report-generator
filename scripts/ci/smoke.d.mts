@@ -22,6 +22,7 @@ export function runSmoke(io: {
   timeoutMs?: number;
   warmUpTimeoutMs?: number;
   clock?: () => number;
+  signedIn?: { credentials: { email: string; password: string }; countSessions?: () => Promise<number>; now?: () => number };
 }): Promise<{ exitCode: number; problems: string[]; results: { id: string; ok: boolean }[] }>;
 export const REQUEST_TIMEOUT_MS: number;
 export const WARMUP_TIMEOUT_MS: number;

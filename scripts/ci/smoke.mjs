@@ -19,6 +19,13 @@
 // It refuses a database that is the `dev` endpoint named in .env.local. Never run it while another session's
 // integration suite is using the scratch branch. Synthetic data only.
 //
+// Besides the public checks it runs the SIGNED-IN path (scripts/ci/smoke-signed-in.mjs, checks s01 to s10): per pass it
+// creates one synthetic practice and owner with the owner credential (scripts/bootstrap-owner.mjs, the same code Sam uses
+// for a real practice; the one-time password stays in memory), enrolls an authenticator through the real endpoints, signs
+// in with a code, makes two authenticated requests, signs out, and checks the session is gone. Each local run leaves one
+// practice, one user and a few audit rows on the scratch branch (audit_log is append-only; the last-owner trigger keeps
+// the user); a CI branch is deleted with the run. Not in a --read-only or --base run.
+//
 // The output of a CI run is PUBLIC: this prints fixed messages only (check id, method, path, status), and every
 // printed line goes through the masker. Server and build output go to files, never to the console.
 import { spawn } from "node:child_process";
@@ -41,6 +48,7 @@ import {
   scanServerLog,
   selectChecks,
 } from "./smoke-lib.mjs";
+import { runSignedIn, SIGNED_IN_COUNT } from "./smoke-signed-in.mjs";
 
 export const REQUEST_TIMEOUT_MS = 60_000;
 /** The one warm-up request may wait longer than a check: a cold Neon branch can take a while to wake up. */
@@ -122,12 +130,14 @@ export async function warmUp({ base, fetchImpl = fetch, log, label, timeoutMs = 
  *   log?: (line: string) => void, mask?: (text: string) => string, showExcerpts?: boolean,
  *   isAlive?: () => boolean, finish?: () => Promise<{ logText: string, serverExit: { code: number | null, signal: string | null } | null }>,
  *   timeoutMs?: number, warmUpTimeoutMs?: number, clock?: () => number,
+ *   signedIn?: { credentials: { email: string, password: string }, countSessions?: () => Promise<number>, now?: () => number },
  * }} io
  * @returns {Promise<{ exitCode: number, problems: string[], results: { id: string, ok: boolean }[] }>}
  */
 export async function runSmoke(io) {
   const log = io.log ?? console.log;
-  const mask = io.mask ?? ((t) => t);
+  // The signed-in checks add the secrets they meet to the masker as they meet them, so it must be one that can learn.
+  const mask = typeof io.mask?.add === "function" ? io.mask : Object.assign(io.mask ?? ((t) => t), { add: () => undefined });
   const say = (line) => log(mask(line));
   const label = io.label ?? "smoke";
   const readOnly = Boolean(io.readOnly);
@@ -137,17 +147,29 @@ export async function runSmoke(io) {
     return { exitCode: 2, problems: [base.reason], results: [] };
   }
   const runId = io.runId ?? randomBytes(4).toString("hex");
-  const manifest = selectChecks(buildManifest({ origin: base.origin, runId, hops: makeHops(io.rng) }), readOnly);
-  say(`${label}: ${manifest.length} checks against ${base.origin}${readOnly ? " (read-only)" : ""}`);
+  const hops = makeHops(io.rng);
+  const manifest = selectChecks(buildManifest({ origin: base.origin, runId, hops }), readOnly);
+  // The signed-in checks write (sign-in, enrollment, sign-out) and need a database: never in a read-only run.
+  const signedIn = readOnly ? undefined : io.signedIn;
+  const expectedCount = manifest.length + (signedIn ? SIGNED_IN_COUNT : 0);
+  say(`${label}: ${expectedCount} checks against ${base.origin}${readOnly ? " (read-only)" : ""}`);
   await warmUp({ base: base.origin, fetchImpl: io.fetchImpl, log: say, label, clock: io.clock, timeoutMs: io.warmUpTimeoutMs });
   const results = await runChecks({ base: base.origin, checks: manifest, fetchImpl: io.fetchImpl, log: say, isAlive: io.isAlive, timeoutMs: io.timeoutMs });
+  if (signedIn) {
+    results.push(
+      ...(await runSignedIn({
+        base: base.origin, origin: base.origin, hop: hops.signedIn, credentials: signedIn.credentials, mask, log: say,
+        fetchImpl: io.fetchImpl, timeoutMs: io.timeoutMs, isAlive: io.isAlive, countSessions: signedIn.countSessions, now: signedIn.now,
+      })),
+    );
+  }
   const { logText, serverExit } = io.finish ? await io.finish() : { logText: "", serverExit: null };
   const findings = scanServerLog(logText);
-  const verdict = evaluateRun({ expectedCount: manifest.length, results, logFindings: findings, serverExit });
+  const verdict = evaluateRun({ expectedCount, results, logFindings: findings, serverExit });
   for (const problem of verdict.problems.slice(0, MAX_PROBLEM_LINES)) say(`PROBLEM ${problem}`);
   if (verdict.problems.length > MAX_PROBLEM_LINES) say(`PROBLEM (and ${verdict.problems.length - MAX_PROBLEM_LINES} more not shown)`);
   if (io.showExcerpts) for (const f of findings.slice(0, MAX_EXCERPTS)) say(`  server log line ${f.line} (${f.category}): ${mask(f.text).trim().slice(0, 200)}`);
-  say(`${label}: ${verdict.exitCode === 0 ? "PASSED" : "FAILED"} (${results.filter((r) => r.ok).length} of ${manifest.length} checks ok, ${findings.length} server log findings)`);
+  say(`${label}: ${verdict.exitCode === 0 ? "PASSED" : "FAILED"} (${results.filter((r) => r.ok).length} of ${expectedCount} checks ok, ${findings.length} server log findings)`);
   return { exitCode: verdict.exitCode, problems: verdict.problems, results };
 }
 
@@ -251,6 +273,24 @@ function runToFile(command, args, { env, logFile, cwd }) {
   });
 }
 
+/**
+ * One synthetic practice and owner for one pass, through the same code that creates a real practice. Returns what the
+ * signed-in checks need, or a fixed status code when the person could not be created. The one-time password goes to
+ * the masker before it is used; it is never printed, written to a file or put in the environment.
+ */
+async function provisionSignedIn(pool, mask) {
+  const { bootstrapOwner } = await import("../bootstrap-owner.mjs");
+  const id = randomBytes(4).toString("hex");
+  const email = `smoke-${id}@example.invalid`;
+  const out = await bootstrapOwner(pool, { org: `Smoke practice ${id}`, email, name: "Smoke Owner" }, { apply: true });
+  if (out.status !== "created") return { error: String(out.status).replace(/[^a-z_]/g, "").slice(0, 40) };
+  mask.add(out.temporaryPassword);
+  return {
+    credentials: { email, password: out.temporaryPassword },
+    countSessions: async () => (await pool.query("select count(*)::int as n from auth_sessions where user_id = $1", [out.userId])).rows[0].n,
+  };
+}
+
 export async function main(argv) {
   const parsed = parseArgs(argv);
   if (!parsed.ok) {
@@ -320,15 +360,13 @@ export async function main(argv) {
   process.once("SIGTERM", onSignal);
 
   let failed = false;
+  /** The owner connection: roles, then the synthetic person of each pass and the session count. Closed at the end. */
+  let ownerPool = null;
   try {
     const { Pool } = await import("@neondatabase/serverless");
-    const pool = new Pool({ connectionString: ownerUrl });
-    try {
-      await ensureRole(pool, APP_ROLE, "app_runtime", password);
-      await ensureRole(pool, AUTH_ROLE, "auth_runtime", password);
-    } finally {
-      await pool.end();
-    }
+    ownerPool = new Pool({ connectionString: ownerUrl });
+    await ensureRole(ownerPool, APP_ROLE, "app_runtime", password);
+    await ensureRole(ownerPool, AUTH_ROLE, "auth_runtime", password);
     say(`smoke: scratch database ready (roles ${APP_ROLE}, ${AUTH_ROLE})`);
 
     if (wantStart && !o.skipBuild) {
@@ -360,6 +398,16 @@ export async function main(argv) {
           continue;
         }
         say(`${label}: server ready on port ${port}`);
+        let signedIn;
+        if (!o.readOnly) {
+          const person = await provisionSignedIn(ownerPool, mask);
+          if (person.error) {
+            say(`${label}: FAILED (the synthetic owner could not be created: ${person.error})`);
+            failed = true;
+            continue;
+          }
+          signedIn = person;
+        }
         result = await runSmoke({
           base,
           readOnly: o.readOnly,
@@ -367,6 +415,7 @@ export async function main(argv) {
           log: console.log,
           mask,
           showExcerpts,
+          signedIn,
           isAlive: () => server.state.exit === null,
           finish: async () => {
             const serverExit = await server.stop();
@@ -384,6 +433,7 @@ export async function main(argv) {
     say("smoke: ERROR (setup failed; no detail is printed because the log is public)");
     return 1;
   } finally {
+    await ownerPool?.end().catch(() => undefined);
     process.removeListener("SIGINT", onSignal);
     process.removeListener("SIGTERM", onSignal);
     if (!failed) fs.rmSync(workDir, { recursive: true, force: true });

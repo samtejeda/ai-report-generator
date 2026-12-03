@@ -329,7 +329,7 @@ jobs:
 
   # ---- Smoke test of the BUILT app (audit 08 item 7) ---------------------------------------------------
   # Builds the app and starts the real server (`next start`; on the nightly and manual runs also `next dev`),
-  # then sends 27 real requests (scripts/ci/smoke.mjs, scripts/ci/smoke-lib.mjs): #139 answered 500 on every
+  # then sends 37 real requests, 27 public and 10 signed-in (scripts/ci/smoke.mjs, smoke-lib.mjs, smoke-signed-in.mjs): #139 answered 500 on every
   # /api/auth POST and every test passed because nothing ran the real server. It gets its OWN database branch
   # `ci-run-<run id>-<attempt>-smoke` (the integration job has `ci-run-<run id>-<attempt>`), so the two jobs run in
   # parallel and never touch each other's data; each deletes only its own branch, by exact name. Same scope,
@@ -410,7 +410,7 @@ jobs:
           echo "TEST_APP_ROLE_PASSWORD=$pw" >> "$GITHUB_ENV"
 
       # Pull requests: `next start` only (what ships). The script builds, starts the server, sends one warm-up
-      # request (so a cold database cannot cause a false 60 s timeout), then the 27 checks, and fails on any 5xx,
+      # request (so a cold database cannot cause a false 60 s timeout), then the 37 checks (27 public, 10 signed-in with a synthetic owner), and fails on any 5xx,
       # any unexpected answer, any error line in the server log, or a server that exits early. The Neon API key
       # is NOT in this step's environment, and neither is the owner URL under any name the server could read
       # (the server gets two least-privilege URLs only).
