@@ -1,6 +1,6 @@
 # Costs: what we know, what drives it, what is still a guess
 
-Living document. Update it whenever a plan, a builder or Sam finds a real price, and after every billing check. The repo is public: this file holds **unit prices and assumptions only**. Sam decides whether his actual monthly totals go in the log at the bottom or in a private sheet; never put account ids, invoice numbers or card details here.
+Living document. Update it whenever a plan, a builder or Sam finds a real price, and after every billing check. The repo is public: this file holds **unit prices and assumptions only**. **Sam keeps his actual monthly totals privately (decided 2026-12-03), so the log at the bottom stays empty on purpose.** Never put account ids, invoice numbers or card details here.
 
 **Verified** means read from the vendor's own page or bill (say which and when). **Estimate** means from memory or a planning pass: treat it as a guess until checked.
 
@@ -38,7 +38,7 @@ Living document. Update it whenever a plan, a builder or Sam finds a real price,
 
 ## Log of real figures
 
-Add a line after each billing check (month, system, amount, what it covered). Empty so far; nothing is deployed on AWS and the Neon production plan is not bought.
+Kept empty on purpose: Sam records real figures privately (decided 2026-12-03). If a real price is found that is not a bill (for example a vendor page), put it in the table above with its source and date instead.
 
 | Date | System | Amount | Note |
 |---|---|---|---|
