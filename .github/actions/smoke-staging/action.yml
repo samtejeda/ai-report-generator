@@ -1,0 +1,30 @@
+# The read-only smoke test against the deployed staging address. A local action (this repository, no third party).
+# It runs in a job that holds NO AWS credential and NO secret: it installs the dependencies (after the same supply-chain
+# guards as CI) and sends the six GET checks of `npm run smoke -- --base <url> --read-only`. The caller has already
+# checked out the repository. The address is validated by the caller (scripts/ci/deploy-tools.mjs origin).
+name: smoke-staging
+description: Read-only smoke test of the deployed staging address (no AWS credential, no secret).
+inputs:
+  url:
+    description: "https://<Express address>"
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v7
+      with:
+        node-version: 24
+        cache: npm
+    - name: Lockfile sources and install-script allowlist (before install)
+      shell: bash
+      run: |
+        node scripts/ci/check-lockfile-registry.mjs
+        node scripts/ci/check-install-scripts.mjs lockfile
+    - name: Install
+      shell: bash
+      run: npm ci
+    - name: Smoke test of the deployed address (read-only)
+      shell: bash
+      env:
+        SMOKE_URL: ${{ inputs.url }}
+      run: npm run smoke -- --base "$SMOKE_URL" --read-only

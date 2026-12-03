@@ -1,0 +1,101 @@
+# Manual rollback of AWS staging: point the service at an image that is already in ECR, by digest, then check it.
+# (An automatic rollback already happens inside deploy-staging when its read-only check fails; this is for the case
+# where the deploy passed its check and the new image turns out to be bad afterwards, or where the automatic one failed.)
+#
+# The digest to use: the `previous image digest` line in the Summary of the deploy-staging run that you want to undo, or
+# any `sha256:...` from ECR (console: ECR, aireport-staging, Images). Rollback reverts code, not schema: migrations are
+# forward-only and backward-compatible with the previous deploy (CLAUDE.md), so the previous image runs on the migrated database.
+#
+# Same locks as deploy-staging: run from `main`, the `staging` environment (required reviewer, `main` only) and the AWS role
+# that trusts only that environment. The job with the AWS credential runs no `npm`; the check afterwards has no credential.
+name: rollback-staging
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_digest:
+        description: "sha256:<64 hex> of an image already in the ECR repository (see the header of this workflow)."
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+# Shares the group with deploy-staging: a rollback never overlaps a deploy.
+concurrency:
+  group: deploy-staging
+  cancel-in-progress: false
+
+jobs:
+  rollback:
+    name: rollback
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    if: ${{ github.ref == 'refs/heads/main' }}
+    environment: staging
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      SERVICE_ARN: ${{ vars.ECS_SERVICE_ARN }}
+      ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
+      TARGET_DIGEST: ${{ inputs.image_digest }}
+    outputs:
+      origin: ${{ steps.go.outputs.origin }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: The digest is well formed
+        run: |
+          node scripts/ci/deploy-tools.mjs digest-ok "$TARGET_DIGEST" > /dev/null || { echo "::error::image_digest must be sha256: followed by 64 lowercase hex characters."; exit 1; }
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: rollback-staging-${{ github.run_id }}
+          role-duration-seconds: 3600
+          role-skip-session-tagging: true
+          mask-aws-account-id: true
+      - name: Point the service at that image and wait
+        id: go
+        run: |
+          case "$SERVICE_ARN" in arn:aws:ecs:*:*:service/*) ;; *) echo "::error::ECS_SERVICE_ARN is not set or not a service ARN."; exit 1 ;; esac
+          account="$(aws sts get-caller-identity --query Account --output text)"
+          echo "::add-mask::$account"
+          aws ecr describe-images --repository-name "$ECR_REPOSITORY" --image-ids "imageDigest=$TARGET_DIGEST" > /dev/null || { echo "::error::That digest is not in the ECR repository."; exit 1; }
+          TARGET="$(node scripts/ci/deploy-tools.mjs image-ref "${account}.dkr.ecr.${AWS_REGION}.amazonaws.com" "$ECR_REPOSITORY" "$TARGET_DIGEST")"
+          aws ecs describe-express-gateway-service --service-arn "$SERVICE_ARN" > described.json
+          origin="$(node scripts/ci/deploy-tools.mjs origin < described.json)" || { echo "::error::The service has no Express public address."; exit 1; }
+          node scripts/ci/deploy-tools.mjs container "$TARGET" < described.json > container.json
+          aws ecs update-express-gateway-service --service-arn "$SERVICE_ARN" --primary-container file://container.json > /dev/null
+          for _ in $(seq 1 90); do
+            aws ecs describe-express-gateway-service --service-arn "$SERVICE_ARN" > now.json
+            if node scripts/ci/deploy-tools.mjs active < now.json && [ "$(node scripts/ci/deploy-tools.mjs current-image < now.json || true)" = "$TARGET" ]; then
+              echo "origin=$origin" >> "$GITHUB_OUTPUT"
+              echo "### rollback-staging" >> "$GITHUB_STEP_SUMMARY"
+              echo "- the service now runs digest $TARGET_DIGEST" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::The service did not report that image within 15 minutes."
+          exit 1
+
+  verify:
+    name: verify
+    needs: rollback
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/smoke-staging
+        with:
+          url: ${{ needs.rollback.outputs.origin }}
