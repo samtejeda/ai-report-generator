@@ -43,6 +43,8 @@ Environment: main checkout at `1530f20` (after #111), Next 16.4.6, `INFERENCE_MO
 | N: clients screens restyled (list, new client, client page) | Pass | Sam, 2026-12-02, before #173 merged |
 | O: report page restyled (sections, editor, notes box, rebuilt dialogs). Generate first answered `The model did not answer` because the local forwarder was not running; it passed once started | Pass | Sam, 2026-12-02, before #174 merged |
 | P1 to P9: admin screens restyled | Not run | Sam chose to skip it, 2026-12-02 (#175); the dialogs it uses were clicked in K |
+| Real-mode Generate on the report page after #174 (model path through Tailscale and the forwarder) | Pass after the fix | Sam, 2026-12-03: first answered `The model did not answer` (502 in about 1.5 s) because the forwarder was not running; passed once started. Now `npm run model:forward` and a RUNBOOK section (#177) |
+| CI workflow run by hand on `main` (nightly path: smoke on `next start` and `next dev`, database suites) | Pass | Sam, 2026-12-03, run 47177991656: 37 of 37 in both modes, suites about 18 minutes |
 
 ## UX findings
 
