@@ -26,26 +26,26 @@ This is a real product with real business intent — not a portfolio piece. The 
 - Postgres on Neon (data, auth, methodology prompts, reports, audit logs, pgvector for RAG)
 - Hosted on AWS (decided by Sam 2026-11-27: Vercel is off the table; staging first, as a container on ECS, synthetic data only; see PROGRESS.md decision 22)
 
-**Local layer (one service, on the tenant's hardware):**
-- Ollama running the SLM stack (filter / worker / heavy models)
-- Reached by the cloud backend over a Tailscale (or Cloudflare Tunnel) encrypted tunnel
-- Each tenant has their own local SLM endpoint registered on their organization record
+**Model layer (where the model runs is not final; see Open questions):**
+- The product is all cloud SaaS. Customers never host or run a model. The model behind it is one of: a cloud LLM, a local SLM on hardware Vista runs, AWS Bedrock, or a rented GPU (Sam, 2026-12-03).
+- Today's tested path: Ollama running the SLM stack (filter / worker / heavy models) on hardware Vista runs, reached by the cloud backend over a Tailscale (or Cloudflare Tunnel) encrypted tunnel
+- Each organization record holds the endpoint of the model that serves it
 
 **Request flow:**
-browser → Next.js frontend → Next.js backend → per-tenant inference endpoint (over tunnel) → local Ollama → response → backend stores and returns → frontend renders.
+browser → Next.js frontend → Next.js backend → the organization's inference endpoint (today: over a Tailscale tunnel to Ollama on Vista-run hardware) → response → backend stores and returns → frontend renders.
 
 **Why this shape:**
 - All SaaS primitives (accounts, auth, billing, admin, audit) live in the cloud layer where they belong
-- Inference stays on hardware the tenant controls — strong privacy story and no per-token API cost
+- Inference sits behind one configurable endpoint. A local SLM on hardware Vista runs has no per-token cost and adds no separate model vendor; a cloud LLM, Bedrock or a rented GPU costs per use and may need its own BAA
 - Swapping local SLM for cloud LLM (or vice versa) is a config change on the organization record, not a rewrite
 
 ## Three futures the architecture supports
 
-1. **Stays small (free-software path):** package the local SLM service as a standalone installer; the cloud SaaS keeps working for individual users running their own box. This is the strategic backstop if scale doesn't materialize — "a useful free tool for the owner and his colleagues."
-2. **Grows via SLM:** new tenants provision their own local SLM box; cloud backend routes per-tenant to the right endpoint. Each tenant's inference cost is their hardware; the SaaS layer scales with ordinary web infrastructure.
-3. **Grows fast (LLM path):** flip tenants over to a cloud LLM endpoint by changing the inference endpoint config on the organization record. Faster to onboard, higher per-request cost, but easier to scale operationally. Same backend code throughout.
+1. **All-cloud SaaS, Vista-run model (today's tested path):** the local SLM runs on hardware Vista operates; the cloud backend routes to it.
+2. **All-cloud SaaS, hosted model:** point the organization's endpoint at a cloud LLM, AWS Bedrock or a rented GPU by changing the endpoint config on the organization record. Faster to scale operationally, higher per-request cost, same backend code. A deliberate per-tenant switch, never a silent fallback.
+3. **Future cheaper tier, own machine:** a desktop app where one download and install does everything (including running the model locally), after which the user only opens the app, signs in and works, for a lower subscription. Not planned work now. Packaging a standalone installer is also the old "free-software backstop" idea.
 
-The per-organization `inference_endpoint` + `model_config` pattern is what makes all three futures reachable without a rewrite.
+The per-organization `inference_endpoint` + `model_config` pattern is what makes all three reachable without a rewrite.
 
 ## Tech stack
 
@@ -54,7 +54,7 @@ The per-organization `inference_endpoint` + `model_config` pattern is what makes
 - **Database:** Postgres on Neon (use the *pooled* connection string from Next.js). pgvector extension for RAG embeddings.
 - **ORM:** Drizzle, with Drizzle migrations from day one — no auto-sync schemas
 - **Auth:** self-hosted Better Auth (email + password, scrypt hashing, database sessions, email verification, password reset), running in our own Next.js app against our own Neon database. No third-party auth service: Clerk is out, and Neon Auth (managed Better Auth) is not HIPAA-eligible. Multi-tenant from the start. MFA (authenticator-app TOTP plus one-time backup codes) is required for every role: `requireSession()` refuses a password-only session, and the user is sent to `/account/mfa` to enroll. A device can be trusted for 14 days at the user's choice (the code step is skipped, the password never is). There is no self-service "turn MFA off"; a lost phone and backup codes are recovered by an audited reset: the practice owner resets a colleague inside the app (recent sign-in required: within the last 30 minutes), and an owner who loses everything uses the database-owner-credential script (`scripts/mfa-reset.mjs`, `docs/RUNBOOK.md`).
-- **Inference:** Ollama (OpenAI-compatible API at `http://host:11434/v1`) on the tenant's hardware
+- **Inference:** Ollama (OpenAI-compatible API at `http://host:11434/v1`) on hardware Vista runs (today's tested path; see Open questions)
 - **Tunnel:** Tailscale (free tier for personal use; stable URLs via Funnel for the backend-to-Ollama path)
 - **AI SDK:** Vercel AI SDK for streaming (works with Ollama's OpenAI-compatible endpoint)
 - **Email:** Resend (transactional only)
@@ -81,7 +81,7 @@ The per-organization `inference_endpoint` + `model_config` pattern is what makes
 
 ## LLM/SLM: model selection
 
-**All inference is local SLM via Ollama** on the tenant's hardware. The cloud backend never calls a cloud LLM for report generation.
+**Today's tested path is a local SLM via Ollama** on hardware Vista runs. A cloud LLM, AWS Bedrock or a rented GPU are options under evaluation (see Open questions); any of them is a deliberate per-tenant configuration, never a silent fallback.
 
 **Dev-stub phase (Sam's laptop):**
 - `qwen3:1.7b` (Q4) — primary dev stub; coherent short responses, Spanish+English, ~1.5-2 GB RAM
@@ -111,7 +111,7 @@ The per-organization `inference_endpoint` + `model_config` pattern is what makes
 
 ## LLM call architecture
 
-**v1: synchronous.** Backend route receives input, calls the tenant's local SLM over the tunnel, returns the response. Fast enough with local inference (~1-5s per section) that async isn't needed yet.
+**v1: synchronous.** Backend route receives input, calls the organization's configured inference endpoint (today an Ollama SLM over the tunnel), returns the response. Fast enough with local inference (~1-5s per section) that async isn't needed yet.
 
 **v2 (when needed): async via `jobs` table.** Only add when sync timing hurts.
 
@@ -194,7 +194,7 @@ Every prompt change is a new `methodology_prompts` row with notes on what change
 
 **Hard rules:**
 - Phase A/B development uses synthetic data only. No real client data flows through the system until Phase C with BAAs in place.
-- Before Phase C: BAA signed with AWS (accepted in AWS Artifact, HIPAA-eligible services only), Neon (Scale plan, if Neon stays), and any other vendor touching PHI. Local SLM dissolves the Ollama/cloud-model subprocessor chain, which is a win.
+- Before Phase C: BAA signed with AWS (accepted in AWS Artifact, HIPAA-eligible services only), Neon (Scale plan, if Neon stays), and any other vendor touching PHI. A Vista-run local SLM adds no model vendor to the chain; a cloud LLM, Bedrock or a rented GPU adds one that needs its own BAA (to be confirmed per option).
 - Per-organization data isolation enforced at the data layer. Every query filters by `organization_id`, and Postgres row-level security is the second layer underneath.
 - Encryption at rest (Neon handles) and in transit (HTTPS everywhere, Tailscale tunnel for backend ↔ SLM is encrypted).
 - Hard deletion on request, propagated to all derived data (report versions, RAG embeddings, audit log retention per policy).
@@ -333,6 +333,7 @@ Node >= 22 (developed on Node 24), npm.
 ## Open questions / decisions deferred
 
 - ~~NextAuth vs Clerk vs Supabase Auth~~ Decided: self-hosted Better Auth (see PROGRESS.md for the reasoning).
+- **Product shape (Sam, 2026-12-03):** all cloud SaaS; customers never run a model. Inference is one of: a cloud LLM, a Vista-run local SLM (own hardware, reached over the internet), AWS Bedrock, or a rented GPU. Running the model on the customer's own machine is only a possible future cheaper tier, as a desktop app (one install, then sign in and work).
 - **Local SLM versus another inference path is not final (Sam, 2026-12-03).** The local model is what is being tested now; the methodology is not written yet, and what works best is still to be found out, so nothing in this file about the local model is a settled long-term decision. **How a cloud container would reach a practice's model is an option under evaluation, not a decision:** (a) a Tailscale sidecar in the container (end-to-end encrypted, no change to the allow-listed `*.ts.net` endpoint; unverified on Fargate and Express Mode; whether Tailscale's personal plan covers a company is unanswered), (b) Cloudflare Tunnel (needs a migration of the endpoint allow-list; Cloudflare would see prompts in plaintext and a BAA is unverified), (c) a cloud-hosted model as a deliberate per-tenant switch, never a silent fallback. Never Funnel: Ollama has no authentication. A first experiment of (a) runs on the laptop before any cloud work; see PROGRESS.md.
 - Stripe billing integration timing — not v1
 - PDF/DOCX export library choice — pick when export work begins (likely a Node library server-side)
