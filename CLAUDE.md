@@ -332,6 +332,7 @@ Node >= 22 (developed on Node 24), npm.
 ## Open questions / decisions deferred
 
 - ~~NextAuth vs Clerk vs Supabase Auth~~ Decided: self-hosted Better Auth (see PROGRESS.md for the reasoning).
+- **Local SLM versus another inference path is not final (Sam, 2026-12-03).** The local model is what is being tested now; the methodology is not written yet, and what works best is still to be found out, so nothing in this file about the local model is a settled long-term decision. **How a cloud container would reach a practice's model is an option under evaluation, not a decision:** (a) a Tailscale sidecar in the container (end-to-end encrypted, no change to the allow-listed `*.ts.net` endpoint; unverified on Fargate and Express Mode; whether Tailscale's personal plan covers a company is unanswered), (b) Cloudflare Tunnel (needs a migration of the endpoint allow-list; Cloudflare would see prompts in plaintext and a BAA is unverified), (c) a cloud-hosted model as a deliberate per-tenant switch, never a silent fallback. Never Funnel: Ollama has no authentication. A first experiment of (a) runs on the laptop before any cloud work; see PROGRESS.md.
 - Stripe billing integration timing — not v1
 - PDF/DOCX export library choice — pick when export work begins (likely a Node library server-side)
 - Tailscale vs Cloudflare Tunnel for the backend-to-SLM path — Tailscale first unless a specific need emerges
