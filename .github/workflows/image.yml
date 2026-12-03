@@ -1,0 +1,156 @@
+# The container image (Dockerfile), built and RUN for real on every pull request that changes what goes into it.
+#
+# NOT a required check, on purpose: a workflow with a path filter reports nothing on other pull requests, so
+# requiring it would leave them pending forever. The required names stay `checks`, `dependency-review` and
+# `integration`. The staging deploy workflow (a later PR) repeats these steps before it pushes anything.
+#
+# What it proves, in order, on a GitHub-hosted amd64 runner (what the platform runs):
+#   1. a decoy secret planted in the build context (.env.local, .env.test.local) does not end up in the image;
+#   2. the image's own structure: unprivileged user, no secret-shaped variable, only port 3000, read-only code,
+#      no env file, no repository history, no test, no owner tooling (scripts/ci/image-audit.mjs);
+#   3. the container, started the way the platform will (read-only root, no capabilities, 1 GB, settings from a
+#      file), answers all 27 public checks, the 10 signed-in checks and the image-only static-asset check against a
+#      throwaway Neon branch of the CI project (scripts/ci/smoke.mjs --image). Its own branch
+#      `ci-run-<run id>-<attempt>-image`, created and deleted by scripts/ci/neon-branch.mjs like the other jobs'.
+#
+# Same safety conditions as `ci.yml`: `pull_request` only (never `pull_request_target`), same-repo PRs only (a fork
+# or Dependabot PR gets no secrets, so the job is skipped), no write permission, the Neon API key held by the
+# settings check, create and delete steps only (never by `npm ci`, the build, the audit or the smoke test).
+# The Actions log is public: the audit and the smoke test print fixed messages only.
+name: image
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - Dockerfile
+      - .dockerignore
+      - next.config.ts
+      - proxy.ts
+      - package.json
+      - package-lock.json
+      - scripts/ci/smoke.mjs
+      - scripts/ci/smoke-lib.mjs
+      - scripts/ci/smoke-signed-in.mjs
+      - scripts/ci/image-audit.mjs
+      - scripts/ci/neon-branch.mjs
+      - scripts/ci/reset-ci-database.mjs
+      - .github/workflows/image.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  image:
+    name: image
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      # Read by `neon-branch.mjs` (create and delete): this run's third database branch name suffix.
+      NEON_BRANCH_SUFFIX: image
+    steps:
+      - name: Require the CI database settings
+        env:
+          NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
+          NEON_PROJECT_ID: ${{ secrets.NEON_PROJECT_ID }}
+        run: |
+          missing=""
+          [ -n "$NEON_API_KEY" ] || missing="$missing secret NEON_API_KEY;"
+          [ -n "$NEON_PROJECT_ID" ] || missing="$missing secret NEON_PROJECT_ID;"
+          if [ -n "$missing" ]; then
+            echo "::error::The image job cannot run, not set:$missing see docs/RUNBOOK.md (CI integration tests)."
+            exit 1
+          fi
+
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Lockfile sources and install-script allowlist (before install)
+        run: |
+          node scripts/ci/check-lockfile-registry.mjs
+          node scripts/ci/check-install-scripts.mjs lockfile
+
+      # The smoke script runs on the runner (it needs the database driver and the password hash); the app runs in the container.
+      - name: Install
+        run: npm ci
+
+      # A decoy "secret" in the two files a developer's machine really has. .dockerignore must keep both out of the build.
+      - name: Plant a decoy secret in the build context
+        run: |
+          decoy="decoy-$(openssl rand -hex 16)"
+          echo "::add-mask::$decoy"
+          echo "IMAGE_DECOY=$decoy" >> "$GITHUB_ENV"
+          printf 'DATABASE_URL=%s\n' "$decoy" > .env.local
+          printf 'TEST_DATABASE_URL=%s\n' "$decoy" > .env.test.local
+
+      # No build argument, no secret and no variable: the image holds no setting (every one is read at start).
+      - name: Build the image
+        run: docker build --tag aireport:ci .
+
+      - name: Remove the decoy files
+        if: ${{ always() }}
+        run: rm -f .env.local .env.test.local
+
+      - name: Audit the image
+        run: node scripts/ci/image-audit.mjs aireport:ci --sentinel "$IMAGE_DECOY"
+
+      - name: Image size
+        run: |
+          size="$(docker image inspect --format '{{.Size}}' aireport:ci)"
+          echo "image: $((size / 1024 / 1024)) MB"
+          echo "### image: $((size / 1024 / 1024)) MB, built and audited" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Create this run's image database branch
+        env:
+          NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
+          NEON_PROJECT_ID: ${{ secrets.NEON_PROJECT_ID }}
+        run: node scripts/ci/neon-branch.mjs create
+
+      - name: Wait for the new database to accept connections
+        run: node scripts/ci/neon-branch.mjs wait
+
+      - name: Reset the CI database
+        run: node scripts/ci/reset-ci-database.mjs reset
+
+      - name: Apply migrations to the CI database
+        env:
+          DATABASE_URL_UNPOOLED: ${{ env.CI_DATABASE_URL }}
+        run: npm run db:migrate
+
+      - name: Verify the database holds exactly this branch's migrations
+        run: node scripts/ci/reset-ci-database.mjs verify
+
+      - name: Generate the throwaway role password
+        run: |
+          pw="$(openssl rand -hex 24)"
+          echo "::add-mask::$pw"
+          echo "TEST_APP_ROLE_PASSWORD=$pw" >> "$GITHUB_ENV"
+
+      # The container gets its two least-privilege URLs from a file in a temporary directory; the owner URL stays in this step.
+      - name: Smoke test of the container
+        env:
+          TEST_DATABASE_URL: ${{ env.CI_DATABASE_URL }}
+        run: npm run smoke -- --image aireport:ci
+
+      # ALWAYS runs (pass, failure, cancel). Deletes this job's branch by exact name; a failure is a warning, never a
+      # red job: the hourly sweep deletes any `ci-run-*` branch older than 4 hours.
+      - name: Delete this run's image database branch
+        if: ${{ always() }}
+        env:
+          NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
+          NEON_PROJECT_ID: ${{ secrets.NEON_PROJECT_ID }}
+        run: node scripts/ci/neon-branch.mjs delete

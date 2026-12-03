@@ -27,6 +27,9 @@ const securityHeaders = [
 
 const nextConfig: NextConfig = {
   outputFileTracingRoot: process.cwd(),
+  // A self-contained server for the container image (Dockerfile): `.next/standalone/server.js` plus only the files
+  // the build traced. `next start` is unchanged and still what `npm start` and the smoke test of a PR run.
+  output: "standalone",
   cacheComponents: true,
   partialPrefetching: true,
   turbopack: {

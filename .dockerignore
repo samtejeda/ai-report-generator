@@ -1,0 +1,23 @@
+# Everything not named here is sent to the build. Nothing that holds a secret, a credential, history or a test may be.
+.git
+.github
+.claude
+.next
+node_modules
+npm-debug.log*
+# environment files of every kind (the real ones are gitignored and live on a developer's machine)
+.env
+.env.*
+!.env.example
+*.pem
+# not needed by the build or the server
+docs
+audit-prompts
+design
+coverage
+.vitest
+*.tsbuildinfo
+*.md
+!README.md
+Dockerfile
+.dockerignore
