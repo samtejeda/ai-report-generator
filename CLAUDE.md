@@ -302,6 +302,7 @@ Node >= 22 (developed on Node 24), npm.
 - `design/` and `DESIGN.md`: design system (not yet chosen; see PROGRESS.md).
 - `API.md`: inventory of every endpoint and server action.
 - `docs/RUNBOOK.md`: failure scenarios, rollback, backup drills.
+- `docs/COSTS.md`: prices, what drives them, what is verified and what is a guess; update it when a real price or bill turns up.
 
 ## Conventions
 
