@@ -57,9 +57,22 @@ Setting up the AWS side from nothing (login, ECR, GitHub OIDC role, SSM paramete
 
 Point the target group's health check at `GET /api/live` (HTTP 200, body `{"status":"ok"}`). It answers from the process alone: no database, no environment, no tenant data, no app-level rate limit (the balancer probes from several addresses, so a 429 could mark healthy targets unhealthy). A 200 means "the process is up", nothing more. **Never use `/api/health` as the target-group check:** it runs `select 1`, so a check every 30 seconds would keep Neon awake around the clock. `/api/health` is for manual checks of database reachability (200 `ok`, or 503 `unavailable`). If a check is failing, look at the container logs first; abuse protection for these paths, if wanted, is a WAF rate rule or security group at the AWS edge, not code. Not yet drilled against a real balancer (**unverified**).
 
-## Rollback a bad deploy
+## Deploy to AWS staging, and roll back
 
-_TODO when Vercel is connected._ Expected: promote the previous Vercel deployment (or `vercel rollback`), then revert the PR on a `fix/` branch. Rollback reverts code, not schema; migrations are forward-only and backward-compatible with the previous deploy.
+Staging is a public copy with **synthetic data only**; nothing deploys by itself (decision 22). Setup from nothing is `docs/AWS-STAGING-SETUP.md`. Two workflows, both started by hand from **Actions, Run workflow, branch `main`**, both behind the `staging` GitHub environment (required reviewer, `main` only) and an AWS role that trusts only that environment (no AWS key anywhere):
+
+- **`deploy-staging`**, input `mode`:
+  - `push_only` (the default): builds the image as **amd64**, audits it, smoke-tests the container (38 checks), pushes it to ECR as `sha-<12 characters of the commit>`, waits for the ECR scan and prints the counts. **The service is not touched.** This is how the first image gets into ECR, and how an image is staged before a deploy. A CRITICAL scan finding fails the run after the push; the image stays in ECR and is never deployed.
+  - `deploy`: the same, then points the service at that image **by digest**, waits for the service to report it, runs the read-only smoke test against the public address (a separate job with no AWS credential) and, if that does not pass, **puts the previous image back** and checks again. Needs the `migrations_done` box ticked: **run `npm run db:migrate` on the staging database first**, from your machine, with the staging owner URL (`docs/AWS-STAGING-SETUP.md` 5.3). Migrations are forward-only and backward-compatible with the previous deploy, which is what makes the automatic rollback safe.
+  - First job, `gate`: refuses unless the run is on `main` and `checks`, `dependency-review` and `integration` are green for the commit's merged pull request (and `checks` on the commit itself). A commit that was pushed without a pull request cannot be deployed.
+  - The run's **Summary** lists the tag, digest, scan counts and, for a deploy, the **previous image digest**.
+- **`rollback-staging`**, input `image_digest` (`sha256:...`): points the service at an image that is already in ECR (the previous digest from a deploy summary, or any digest from the ECR console) and runs the read-only smoke test. Use it when a deploy passed its check and the new image turns out bad later, or when the automatic rollback failed. **Rollback reverts code, not schema.**
+
+**By hand if both workflows are unavailable:** `aws ecs update-express-gateway-service --service-arn <arn> --primary-container file://container.json`, where `container.json` is the service's current container (`aws ecs describe-express-gateway-service`, `service.activeConfigurations[0].primaryContainer`) with only `image` changed to `<registry>/aireport-staging@sha256:<digest>`.
+
+**Symptoms:** `gate` red with `FAIL integration on the pull request (missing)` means the merged pull request's required checks did not all run (a Dependabot or documentation-only pull request, for example): deploy a later normal commit. `gate: could not decide (github_403)` means the workflow's read-only token lacks a permission. `release` failing with `AccessDenied` names the missing AWS action: it is added by name to the deploy role's policy (`docs/AWS-STAGING-SETUP.md` 3.3), never widened. `The service did not report the new image within 15 minutes` followed by a rollback means the new tasks did not become healthy: read the service's log group in CloudWatch (messages name a variable, never a value).
+
+**Not verified (never run against AWS yet):** both workflows and the update and describe call shapes (read from AWS's documentation, 2026-12-03); that `activeConfigurations[0]` shows the new image once a canary deployment finishes; the deploy role's exact permissions; the rollback on a real failed deploy (it needs a drill: deploy a deliberately broken image once, on staging, and watch the rollback).
 
 ## Database restore (Neon)
 
