@@ -1,6 +1,6 @@
 # AWS staging setup: Sam's click-by-click guide
 
-For PROGRESS decision 22: a public **staging** copy of the app (a container on ECS Express Mode in `us-east-1`), **synthetic data only**, deployed by hand from GitHub Actions. This guide is what only Sam can do in the AWS, Neon and GitHub consoles. It ends with the service running on a `*.on.aws` address and the deploy workflow (PR B, not written yet) able to replace the image.
+For PROGRESS decision 22: a public **staging** copy of the app (a container on ECS Express Mode in `us-east-1`), **synthetic data only**, deployed by hand from GitHub Actions. This guide is what only Sam can do in the AWS, Neon and GitHub consoles. It ends with the service running on a `*.on.aws` address and the deploy workflow (`deploy-staging`, PR B) able to replace the image. The order matters: the push-only image run (step 7) comes **before** the service is created (step 8), and it needs PR B merged first.
 
 **How to use it.** Do the steps in order. Each step ends with **You should see**; if you do not see it, stop there and tell platform-ops what you did see (the error text is fine to share, a secret never is). Nothing here is a hurry: every step can wait a day.
 
@@ -17,7 +17,7 @@ For PROGRESS decision 22: a public **staging** copy of the app (a container on E
 
 ## 0. Before you start
 
-You need: this repository checked out, Node 24, Docker Desktop (for one image push, step 7), a phone with an authenticator app, a password manager, and the AWS CLI v2:
+You need: this repository checked out, Node 24, a phone with an authenticator app, a password manager, and the AWS CLI v2:
 
 ```sh
 brew install awscli
@@ -257,7 +257,7 @@ The container reads these at start, through the execution role from 3.2. **Only 
 | Parameter name | Type | What it is | When you create it |
 |---|---|---|---|
 | `/aireport/staging/BETTER_AUTH_SECRET` | SecureString | 32+ random characters that sign session cookies; **a new value, not the dev one** | now (4.1) |
-| `/aireport/staging/BETTER_AUTH_URL` | SecureString | the public origin, `https://<service address>`; unknown until step 7, so a placeholder now | now (4.2), real value in step 7.5 |
+| `/aireport/staging/BETTER_AUTH_URL` | SecureString | the public origin, `https://<service address>`; unknown until step 8, so a placeholder now | now (4.2), real value in step 8.4 |
 | `/aireport/staging/DATABASE_URL` | SecureString | Neon **pooled** URL, login role `app_login_staging` | at the end of step 5 (5.7) |
 | `/aireport/staging/AUTH_DATABASE_URL` | SecureString | Neon **pooled** URL, login role `auth_login_staging` | at the end of step 5 (5.7) |
 
@@ -272,7 +272,7 @@ The container reads these at start, through the execution role from 3.2. **Only 
 
 ### 4.2 `BETTER_AUTH_URL` (placeholder)
 
-Same screen: name `/aireport/staging/BETTER_AUTH_URL`, SecureString, value `https://placeholder.invalid`. Step 7.5 replaces it with the real address.
+Same screen: name `/aireport/staging/BETTER_AUTH_URL`, SecureString, value `https://placeholder.invalid`. Step 8.4 replaces it with the real address.
 
 **You should see:** **Parameter Store, My parameters** lists the parameter(s) with type **SecureString** and a version of 1. Do **not** click "Show decrypted value" on a screen others can see. CLI check (names only, no values): `aws ssm describe-parameters --parameter-filters "Key=Path,Values=/aireport/staging" --query 'Parameters[].[Name,Type]' --output text`.
 
@@ -381,19 +381,41 @@ Settings you click in the GitHub repository (**Settings, Environments**). I cann
 | `AWS_REGION` | `us-east-1` |
 | `AWS_DEPLOY_ROLE_ARN` | the ARN from 3.3 |
 | `ECR_REPOSITORY` | `aireport-staging` |
-| `ECS_SERVICE_ARN` | filled in after step 7.3 |
+| `ECS_SERVICE_ARN` | filled in after step 8.2 |
 
 5. **Environment secrets: add none.** There is no AWS key, no database URL and no Neon key in the `staging` environment. (The CI Neon secrets stay repository-level, for CI only.)
 
-**You should see:** the environment page listing `staging` with a required reviewer, `Deployment branches: main`, and four variables (the last one empty until step 7).
+**You should see:** the environment page listing `staging` with a required reviewer, `Deployment branches: main`, and four variables (the last one empty until step 8.2).
 
 ---
 
-## 7. Create the Express service (once)
+## 7. The first image: the push-only run (CI builds it, not your laptop)
 
-The service needs an image to exist before it can be created, and the deploy workflow (PR B) cannot run before the service exists, so **this one first image is pushed from your laptop**. After this, every image comes from CI.
+The Express service needs an image to exist before it can be created, and the deploy workflow cannot update a service that does not exist yet. So the **first image is built and pushed by GitHub Actions** with `mode = push_only` (build as amd64, audit, smoke-test, push to ECR, wait for the ECR scan; **it never touches the service**). After that, every image comes from the same workflow.
 
-### 7.1 Check the network assumptions
+**Do not build the image on your Mac.** Your Mac is arm64 and Fargate here runs amd64, so a laptop build pushes an image that will not start, and your Docker disk is full anyway. **If you ever do build locally, it must be `docker buildx build --platform linux/amd64 ...`.**
+
+**Needs first:** steps 2, 3 and 6 done, and the deploy workflow (`.github/workflows/deploy-staging.yml`, PR #195) **merged to `main`**. The `staging` environment accepts only `main`, so the workflow cannot run from a branch. If PR B is not merged yet, stop here and ask platform-ops where it stands.
+
+1. GitHub, repository **Actions**, left list **deploy-staging**, **Run workflow**. **Branch: `main`.** **mode: `push_only`.** Run.
+2. The run stops at "Review deployments" (the `staging` environment's required reviewer is you): open the run, **Review deployments**, tick `staging`, **Approve and deploy**. (The build, the audit and the smoke test run **before** this prompt; only the push waits for you.)
+3. Wait about 5 to 10 minutes.
+
+**You should see:** the run green; on the run's **Summary** page the lines `mode: push_only`, `image tag: sha-<12 characters>`, `image digest: sha256:<64 hex>`, `pushed by this run: true`, `scan: COMPLETE; critical=0 high=n medium=n low=n other=n`, and `service: not touched`. Console check: **ECR, aireport-staging** lists the image with that tag. In your terminal you can read the same facts:
+
+```sh
+aws ecr describe-images --repository-name aireport-staging --query 'sort_by(imageDetails,&imagePushedAt)[-1].[imageTags[0],imageDigest]' --output text
+```
+
+Keep the **tag** (`sha-...`) for step 8.3. A scan with `CRITICAL` findings makes the run fail **after** the push (the image stays in ECR, nothing is deployed); do not create the service with it, and send platform-ops the counts (not the package details, which are public anyway).
+
+---
+
+## 8. Create the Express service (once)
+
+The image from step 7 is in ECR, so the service can be created now. After this, every image change goes through the deploy workflow (`mode = deploy`), never by hand.
+
+### 8.1 Check the network assumptions
 
 Express Mode puts the load balancer in your **default VPC** and needs at least two public subnets in two availability zones.
 
@@ -404,25 +426,12 @@ aws ec2 describe-subnets --filters Name=default-for-az,Values=true --query 'Subn
 
 **You should see:** one VPC id and at least two subnets in different zones. If the first prints nothing, there is no default VPC: stop and tell platform-ops (do not create network resources by hand).
 
-### 7.2 Build and push the first image
-
-Your Mac is arm64 and Fargate runs x86_64 by default (what CI builds and proves), so build for `linux/amd64`. **Free Docker Desktop disk first** (the build needs about 1.5 GB; earlier builds on this machine failed with `ENOSPC`; deciding what to delete is yours, I touched nothing). Check with `docker system df`.
-
-```sh
-ECR_URI="${ACCOUNT_ID}.dkr.ecr.us-east-1.amazonaws.com/aireport-staging"
-TAG="first-$(git rev-parse --short=12 HEAD)"
-
-aws ecr get-login-password | docker login --username AWS --password-stdin "${ACCOUNT_ID}.dkr.ecr.us-east-1.amazonaws.com"
-docker buildx build --platform linux/amd64 --tag "${ECR_URI}:${TAG}" --push .
-aws ecr describe-image-scan-findings --repository-name aireport-staging --image-id imageTag="${TAG}" --query 'imageScanStatus.status' --output text
-```
-
-Run it from a **clean checkout of `main`** (no `.env.local` problem: `.dockerignore` keeps it out, and CI proves that). **You should see:** `docker login` prints `Login Succeeded`; the build ends with the image pushed; the scan command prints `COMPLETE` after a minute or two (run it again if it says `IN_PROGRESS`). Console check: **ECR, aireport-staging** lists the image with the tag. **If the laptop cannot build** (disk, or emulation too slow), tell platform-ops: the alternative is a push-only manual run added to PR B, which is a code change I will not make without your say-so.
-
-### 7.3 The service definition and the create command
+### 8.2 The service definition and the create command
 
 ```sh
 cd ~/aireport-aws
+ECR_URI="${ACCOUNT_ID}.dkr.ecr.us-east-1.amazonaws.com/aireport-staging"
+TAG="sha-<the 12 characters from step 7>"
 DIGEST="$(aws ecr describe-images --repository-name aireport-staging --image-ids imageTag="${TAG}" --query 'imageDetails[0].imageDigest' --output text)"
 
 cat > primary-container.json <<EOF
@@ -467,7 +476,7 @@ aws ecs describe-express-gateway-service --service-arn <the service ARN printed 
 
 Copy the **service ARN** into the GitHub `staging` variable `ECS_SERVICE_ARN` (step 6) and note the **address**.
 
-### 7.4 First checks from outside
+### 8.3 First checks from outside
 
 ```sh
 curl -s https://<address>/api/live      # {"status":"ok"}
@@ -476,7 +485,7 @@ curl -s https://<address>/api/health    # ok (it reaches the database as app_log
 
 **You should see:** `{"status":"ok"}` and then the health answer `ok`. A 503 `unavailable` on `/api/health` means the database URL or the role is wrong: check the ECS service's logs (**CloudWatch, Log groups, `/aws/ecs/default/aireport-staging-...`**; the message names the variable, never the value) and step 5.4 and 5.7.
 
-### 7.5 Tell the app its own address, then restart the task
+### 8.4 Tell the app its own address, then restart the task
 
 `BETTER_AUTH_URL` must be the exact origin people use, or sign-in refuses (the origin check). Replace the placeholder, then restart the one task so it reads the new value (the container reads SSM only at start).
 
@@ -497,11 +506,11 @@ LG="$(aws logs describe-log-groups --log-group-name-prefix /aws/ecs/default/aire
 aws logs put-retention-policy --log-group-name "$LG" --retention-in-days 30
 ```
 
-**This is the point where PR B becomes runnable.** Tell platform-ops "AWS steps are done".
+**This is the end of the AWS setup.** Tell platform-ops "AWS steps are done": the first real `mode = deploy` run (and the rollback drill) is the next thing to try.
 
 ---
 
-## 8. Pause and delete
+## 9. Pause and delete
 
 ### What staging costs, in plain words
 
@@ -509,7 +518,7 @@ Staging is a **fixed, always-on cost, not a per-user cost**: the load balancer, 
 
 ### Check the real cost
 
-The day after step 7: console **Billing and Cost Management, Cost Explorer** (enable it the first time; data can take up to 24 hours), group by **Service**, last 3 days. **You should see** ECS, Elastic Load Balancing and VPC (public IPv4) lines. Give platform-ops the daily total (not the account number) and `docs/COSTS.md` gets the real figure. Your $75 budget alert and spend limit stay on.
+The day after step 8: console **Billing and Cost Management, Cost Explorer** (enable it the first time; data can take up to 24 hours), group by **Service**, last 3 days. **You should see** ECS, Elastic Load Balancing and VPC (public IPv4) lines. Give platform-ops the daily total (not the account number) and `docs/COSTS.md` gets the real figure. Your $75 budget alert and spend limit stay on.
 
 ### Pause (saves only the task's compute, about a third of the cost)
 
@@ -535,6 +544,7 @@ What is **left** after a delete, and costs little or nothing: the ECR images (ce
 
 ## Unverified (what I could not check)
 
+0. **The push-only run itself** (step 7): the workflow is written and its structure is tested, but it has never run against AWS; its first real run is also the first test of the deploy role's policy (step 3.3).
 I ran **none** of the AWS, Neon or GitHub steps; there is no AWS account access from here. Specifically unverified:
 
 1. **Console labels and click paths** (Identity Center, Parameter Store, Neon, GitHub environments) are written from how they normally look; yours may differ.
@@ -545,11 +555,11 @@ I ran **none** of the AWS, Neon or GitHub steps; there is no AWS account access 
 6. **CPU and memory units for `--cpu 512 --memory 1024`.** AWS's CLI reference gives defaults of 256 and 512 (MiB), while its Express guide says 1 vCPU and 2 GB and shows `--cpu 2 --memory 4`. I used the CLI reference's units. After step 7.3, `describe-express-gateway-service` must show 0.5 vCPU and 1 GB; if it shows something else, tell platform-ops before deploying.
 7. **The Express address format** (the docs say `https://<service-name>.ecs.<region>.on.aws/`, with a generated suffix in the examples).
 8. **Restarting the task with `stop-task`** to re-read SSM on an Express service (ordinary ECS behaviour; not tried on Express).
-9. **Pause to zero tasks** on Express (step 8).
+9. **Pause to zero tasks** on Express (step 9).
 10. **Load balancer idle timeout.** AWS says Express load balancer settings cannot be changed; the default idle timeout is 60 seconds and the real-mode generation route can run up to 300 seconds (`lib/reports/generation-limits.ts`). Staging has no model attached, so it does not matter yet; it may force a standard ECS service later (decision 22 already says so).
 11. **The image on Fargate itself** and its **memory under real use** (CI ran it at 1 GB in Docker, not on Fargate). The image is the one CI builds for amd64; I never ran an arm64 build.
 12. **Cost.** Every figure is the estimate in `docs/COSTS.md`; nothing has been billed yet.
-13. **The ECR scan-on-push result** for our image (PR B will wait for it; the scan command in 7.2 is the first look).
+13. **The ECR scan-on-push result** for our image (the push-only run in step 7 waits for it and prints the counts; that is the first look).
 
 ## Sources (read 2026-12-03)
 
