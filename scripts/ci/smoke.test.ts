@@ -5,8 +5,14 @@ import {
   SIGN_IN_LIMIT,
   applySetCookies,
   buildManifest,
+  CONTAINER_PORT,
+  IMAGE_CHECK_COUNT,
   checkBase,
   cookieHeader,
+  dockerRunArgs,
+  envFileText,
+  findStaticAssetPath,
+  isImageReference,
   createMasker,
   endpointId,
   evaluateRun,
@@ -20,7 +26,10 @@ import {
   scanServerLog,
   selectChecks,
 } from "./smoke-lib.mjs";
-import { REQUEST_TIMEOUT_MS, WARMUP_TIMEOUT_MS, runChecks, runSmoke, warmUp } from "./smoke.mjs";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { REQUEST_TIMEOUT_MS, WARMUP_TIMEOUT_MS, runChecks, runImageChecks, runSmoke, warmUp, writePrivateFile } from "./smoke.mjs";
 import { SIGNED_IN_COUNT } from "./smoke-signed-in.mjs";
 import { FAKE_EMAIL, FAKE_PASSWORD, fakeAuth, type Break } from "./fake-auth";
 
@@ -631,5 +640,135 @@ describe("the dev-database guard", () => {
     expect(pointsAtDevDatabase(devPooled, `export DATABASE_URL='${devDirect}'`)).toBe(true);
     expect(pointsAtDevDatabase(test, env)).toBe(false);
     expect(pointsAtDevDatabase(test, "")).toBe(false);
+  });
+});
+
+describe("the container image mode", () => {
+  it("accepts --image <reference> and nothing else for the image", () => {
+    expect(parseArgs(["--image", "aireport:local"])).toEqual({ ok: true, options: { dev: false, both: false, skipBuild: false, readOnly: false, base: null, image: "aireport:local" } });
+    expect(parseArgs(["--image", "123.dkr.ecr.us-east-1.amazonaws.com/app@sha256:abc", "--read-only"]).ok).toBe(true);
+    for (const bad of [["--image"], ["--image", "--read-only"], ["--image", "-v"], ["--image", "a b"], ["--image", "x;rm"], ["--image", ""]]) {
+      expect(parseArgs(bad), JSON.stringify(bad)).toEqual({ ok: false, reason: "image_needs_a_reference" });
+    }
+    for (const flag of ["--dev", "--both", "--skip-build"]) expect(parseArgs(["--image", "i:1", flag])).toEqual({ ok: false, reason: "image_runs_only_the_image" });
+    expect(parseArgs(["--image", "i:1", "--base", "http://localhost:1"])).toEqual({ ok: false, reason: "image_runs_only_the_image" });
+  });
+
+  it("knows an image reference from a flag or a command", () => {
+    for (const ok of ["aireport", "aireport:local", "a/b/c:1.2-x_y", "host:5000/repo@sha256:0123abc"]) expect(isImageReference(ok), ok).toBe(true);
+    for (const bad of ["", "-v", "--rm", "a b", "a;b", "a$(x)", "a\nb", undefined, 5, "x".repeat(300)]) expect(isImageReference(bad), String(bad)).toBe(false);
+  });
+
+  it("runs the container the way the platform will: read-only, no capability, no new privilege, loopback only, settings from a file", () => {
+    const args = dockerRunArgs({ image: "aireport:local", name: "smoke-ab12", port: 41234, envFile: "/tmp/x/container.env" });
+    expect(args.slice(0, 4)).toEqual(["run", "--rm", "--name", "smoke-ab12"]);
+    expect(args).toContain("--read-only");
+    expect(args[args.indexOf("--cap-drop") + 1]).toBe("ALL");
+    expect(args[args.indexOf("--security-opt") + 1]).toBe("no-new-privileges");
+    expect(args[args.indexOf("-p") + 1]).toBe(`127.0.0.1:41234:${CONTAINER_PORT}`);
+    expect(args[args.indexOf("--env-file") + 1]).toBe("/tmp/x/container.env");
+    expect(args[args.indexOf("--memory") + 1]).toBe("1g");
+    expect(args.filter((a) => a === "--tmpfs")).toHaveLength(2);
+    expect(args.at(-1)).toBe("aireport:local");
+    expect(args).not.toContain("--env");
+    expect(args).not.toContain("-e");
+    expect(args).not.toContain("--privileged");
+    expect(CONTAINER_PORT).toBe(3000);
+  });
+
+  it("writes NAME=value lines, and refuses a name or value that could break out of its line", () => {
+    expect(envFileText({ A_B: "1", C: "x=y" })).toBe("A_B=1\nC=x=y\n");
+    for (const env of [{ lower: "1" }, { "A B": "1" }, { A: "x\ny" }, { A: "x\ry" }, { A: "x\0y" }, { "1A": "x" }] as Record<string, string>[]) expect(() => envFileText(env), JSON.stringify(env)).toThrow("env_file_refused");
+  });
+
+  it("writes the container's settings file readable by its owner only, also over an existing looser file", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "smoke-test-"));
+    try {
+      const file = path.join(dir, "container.env");
+      writePrivateFile(file, "A=1\n");
+      expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+      fs.chmodSync(file, 0o644);
+      writePrivateFile(file, "A=2\n");
+      expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+      expect(fs.readFileSync(file, "utf8")).toBe("A=2\n");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("finds the first built script or stylesheet a page refers to", () => {
+    expect(findStaticAssetPath('<script src="/_next/static/chunks/abc123.js" async></script>')).toBe("/_next/static/chunks/abc123.js");
+    expect(findStaticAssetPath('<link rel="stylesheet" href="/_next/static/css/x.css?dpl=1"/>')).toBe("/_next/static/css/x.css");
+    expect(findStaticAssetPath('<img src="/logo.png"><script src="/_next/static/a.js"></script><script src="/_next/static/b.js"></script>')).toBe("/_next/static/a.js");
+    for (const none of ["", "<p>hi</p>", '<script src="/other/a.js"></script>', '<script src="/_next/static/a.map"></script>', '<script src="https://evil.example/_next/static/a.js"></script>']) {
+      expect(findStaticAssetPath(none), none).toBeNull();
+    }
+  });
+});
+
+describe("the image-only check i1", () => {
+  const HTML = '<html><script src="/_next/static/chunks/0cz1d0mv5g.js"></script></html>';
+  const run = async (answers: { login?: Response | Error; asset?: Response | Error }) => {
+    const lines: string[] = [];
+    const calls: string[] = [];
+    const fetchImpl = (async (input: string | URL | Request) => {
+      const path = new URL(String(input)).pathname;
+      calls.push(path);
+      const a = path === "/login" ? answers.login : answers.asset;
+      if (a instanceof Error) throw a;
+      return a ?? new Response("", { status: 404 });
+    }) as typeof fetch;
+    const results = await runImageChecks({ base: ORIGIN, fetchImpl, log: (l) => lines.push(l) });
+    return { results, lines, calls };
+  };
+  const js = () => new Response("console.log(1)", { status: 200, headers: { "content-type": "application/javascript" } });
+
+  it("passes when the page's own asset is served, and prints a fixed label, never the asset's hashed name", async () => {
+    const r = await run({ login: new Response(HTML, { status: 200 }), asset: js() });
+    expect(r.results).toEqual([{ id: "i1", ok: true, reason: undefined }]);
+    expect(r.lines).toEqual(["PASS i1 GET /_next/static/<asset> -> 200"]);
+    expect(r.calls).toEqual(["/login", "/_next/static/chunks/0cz1d0mv5g.js"]);
+  });
+
+  const cases: [string, Parameters<typeof run>[0], string][] = [
+    ["a page that refers to no built asset", { login: new Response("<p>blank</p>", { status: 200 }) }, "body_mismatch"],
+    ["a page that does not answer 200", { login: new Response(HTML, { status: 500 }) }, "unexpected_status"],
+    ["an asset the container does not serve (the .next/static copy forgotten)", { login: new Response(HTML, { status: 200 }), asset: new Response("nope", { status: 404 }) }, "unexpected_status"],
+    ["an empty asset", { login: new Response(HTML, { status: 200 }), asset: new Response("", { status: 200, headers: { "content-type": "application/javascript" } }) }, "body_mismatch"],
+    ["an asset of the wrong type", { login: new Response(HTML, { status: 200 }), asset: new Response("<html>", { status: 200, headers: { "content-type": "text/html" } }) }, "body_mismatch"],
+    ["no answer", { login: new Error("socket postgres://u:pw@h/db") }, "no_response"],
+  ];
+  for (const [name, answers, reason] of cases) {
+    it(`fails on ${name}`, async () => {
+      const r = await run(answers);
+      expect(r.results[0]).toMatchObject({ id: "i1", ok: false, reason });
+      expect(r.lines[0].startsWith("FAIL i1")).toBe(true);
+      expect(r.lines.join("\n")).not.toContain("postgres");
+    });
+  }
+
+  it("adds one check to the count in runSmoke, also in a read-only run, and a failing i1 turns the run red", async () => {
+    const app = fakeApp({
+      extra: ({ path }) =>
+        path === "/login" ? new Response(HTML, { status: 200 }) : path.startsWith("/_next/static/") ? js() : undefined,
+    });
+    const lines: string[] = [];
+    const ok = await runSmoke({ base: ORIGIN, rng: seededRng(11), runId: "r1", fetchImpl: app.fetchImpl, log: (l) => lines.push(l), image: true });
+    expect(IMAGE_CHECK_COUNT).toBe(1);
+    expect(ok.results).toHaveLength(28);
+    expect(lines[0]).toBe(`smoke: 28 checks against ${ORIGIN}`);
+    expect(ok.exitCode).toBe(0);
+    const readOnly = await runSmoke({ base: ORIGIN, rng: seededRng(11), runId: "r1", fetchImpl: app.fetchImpl, log: () => undefined, image: true, readOnly: true });
+    expect(readOnly.results).toHaveLength(7);
+    const broken = fakeApp({ extra: ({ path }) => (path === "/login" ? new Response("<p>blank</p>", { status: 200 }) : undefined) });
+    const red = await runSmoke({ base: ORIGIN, rng: seededRng(11), runId: "r1", fetchImpl: broken.fetchImpl, log: () => undefined, image: true });
+    expect(red.exitCode).toBe(1);
+    expect(red.problems.join("\n")).toContain("check_failed: i1 (body_mismatch)");
+  });
+
+  it("a normal run has no i1", async () => {
+    const app = fakeApp();
+    const r = await runSmoke({ base: ORIGIN, rng: seededRng(11), runId: "r1", fetchImpl: app.fetchImpl, log: () => undefined });
+    expect(r.results.map((x) => x.id)).not.toContain("i1");
   });
 });

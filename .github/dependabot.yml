@@ -9,3 +9,8 @@ updates:
     directory: /
     schedule:
       interval: weekly
+  # The pinned base image in the Dockerfile (a digest): a new one arrives as a pull request to read like any dependency.
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly

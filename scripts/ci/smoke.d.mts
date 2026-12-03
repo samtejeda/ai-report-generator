@@ -22,6 +22,7 @@ export function runSmoke(io: {
   timeoutMs?: number;
   warmUpTimeoutMs?: number;
   clock?: () => number;
+  image?: boolean;
   signedIn?: { credentials: { email: string; password: string }; countSessions?: () => Promise<number>; now?: () => number };
 }): Promise<{ exitCode: number; problems: string[]; results: { id: string; ok: boolean }[] }>;
 export const REQUEST_TIMEOUT_MS: number;
@@ -34,4 +35,11 @@ export function warmUp(io: {
   timeoutMs?: number;
   clock?: () => number;
 }): Promise<{ status: number | null; ms: number }>;
+export function runImageChecks(io: {
+  base: string;
+  fetchImpl?: typeof fetch;
+  log: (line: string) => void;
+  timeoutMs?: number;
+}): Promise<{ id: string; ok: boolean; reason?: string }[]>;
+export function writePrivateFile(file: string, text: string): void;
 export function main(argv: string[]): Promise<number>;

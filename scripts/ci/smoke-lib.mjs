@@ -345,11 +345,60 @@ export function checkBase(rawUrl, readOnly) {
   return { ok: true, origin };
 }
 
+/** An image reference `docker run` accepts (repository, optional tag or digest). No space, and never a leading dash: it must not be readable as a flag. */
+export function isImageReference(ref) {
+  return typeof ref === "string" && /^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,255}$/.test(ref);
+}
+
+/** The port the server listens on inside the image (Dockerfile: PORT=3000). */
+export const CONTAINER_PORT = 3000;
+
 /**
- * @returns {{ ok: true, options: { dev: boolean, both: boolean, skipBuild: boolean, readOnly: boolean, base: string | null } } | { ok: false, reason: string }}
+ * `docker run` arguments for the smoke test of an image: the way the platform will run it, not a friendlier way. A read-only
+ * root filesystem (only /tmp and Next's cache directory are writable, both memory-backed), no Linux capability, no new
+ * privilege, a process and memory limit (the staging task is 1 GB), the container's port published on 127.0.0.1 only, and the
+ * environment from a file (a value on the command line would sit in the process list). `--rm` removes the container when it stops.
+ * @param {{ image: string, name: string, port: number, envFile: string }} io
+ */
+export function dockerRunArgs({ image, name, port, envFile }) {
+  return [
+    "run", "--rm", "--name", name,
+    "--read-only", "--tmpfs", "/tmp", "--tmpfs", "/app/.next/cache:rw,uid=10001,gid=10001",
+    "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "512", "--memory", "1g",
+    "-p", `127.0.0.1:${port}:${CONTAINER_PORT}`,
+    "--env-file", envFile,
+    image,
+  ];
+}
+
+/** The text of a docker `--env-file`: NAME=value lines. A name or value that could break out of its line is refused. */
+export function envFileText(/** @type {Record<string, string>} */ env) {
+  const lines = [];
+  for (const [key, value] of Object.entries(env)) {
+    if (!/^[A-Z][A-Z0-9_]*$/.test(key) || /[\r\n\0]/.test(String(value))) throw new Error("env_file_refused");
+    lines.push(`${key}=${value}`);
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+/** The image-only check (i1): the built page's own script or stylesheet is served by the container. */
+export const IMAGE_CHECK_COUNT = 1;
+
+/**
+ * The first `/_next/static/...` script or stylesheet a page refers to, or null. A standalone image that forgot to copy
+ * `.next/static` serves every page and no asset: the page answers 200 and the app is blank, which no other check sees.
+ * @param {string} html
+ */
+export function findStaticAssetPath(html) {
+  const match = /(?:src|href)="(\/_next\/static\/[^"?#]+\.(?:js|css))(?:\?[^"]*)?"/.exec(String(html));
+  return match ? match[1] : null;
+}
+
+/**
+ * @returns {{ ok: true, options: { dev: boolean, both: boolean, skipBuild: boolean, readOnly: boolean, base: string | null, image: string | null } } | { ok: false, reason: string }}
  */
 export function parseArgs(/** @type {string[]} */ argv) {
-  const options = { dev: false, both: false, skipBuild: false, readOnly: false, base: null };
+  const options = { dev: false, both: false, skipBuild: false, readOnly: false, base: null, image: null };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--dev") options.dev = true;
@@ -360,10 +409,15 @@ export function parseArgs(/** @type {string[]} */ argv) {
       const value = argv[++i];
       if (!value || value.startsWith("--")) return { ok: false, reason: "base_needs_a_url" };
       options.base = value;
+    } else if (arg === "--image") {
+      const value = argv[++i];
+      if (!value || !isImageReference(value)) return { ok: false, reason: "image_needs_a_reference" };
+      options.image = value;
     } else return { ok: false, reason: "unknown_argument" };
   }
   if (options.dev && options.both) return { ok: false, reason: "dev_and_both_conflict" };
   if (options.base && (options.dev || options.both || options.skipBuild)) return { ok: false, reason: "base_runs_no_server" };
+  if (options.image && (options.dev || options.both || options.skipBuild || options.base)) return { ok: false, reason: "image_runs_only_the_image" };
   return { ok: true, options };
 }
 
