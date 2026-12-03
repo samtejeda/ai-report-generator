@@ -12,6 +12,8 @@ async function handle(request: Request): Promise<Response> {
   if (!isAllowedAuthRequest(request.method, path)) {
     return Response.json({ error: { code: "not_found", message: "Not found" } }, { status: 404 });
   }
+  // THROWAWAY PROOF MUTATION, never merged: sign-out answers 200 and revokes nothing.
+  if (path === "/sign-out") return Response.json({ status: true }, { status: 200 });
   // The emailed reset link carries its token in the path, which Better Auth's per-path limiter would count
   // once per token; count it per address here, before Better Auth sees it (lib/auth/reset-link-limit.ts).
   const refused = await limitResetLink(request, path);
