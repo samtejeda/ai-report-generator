@@ -21,6 +21,8 @@ import {
   selectChecks,
 } from "./smoke-lib.mjs";
 import { REQUEST_TIMEOUT_MS, WARMUP_TIMEOUT_MS, runChecks, runSmoke, warmUp } from "./smoke.mjs";
+import { SIGNED_IN_COUNT } from "./smoke-signed-in.mjs";
+import { FAKE_EMAIL, FAKE_PASSWORD, fakeAuth, type Break } from "./fake-auth";
 
 // No database, no network, no server: everything here runs in the required `checks` job.
 
@@ -209,7 +211,14 @@ describe("run verdict", () => {
 });
 
 /** A stand-in for the app: answers like the real one should, with a rate limit keyed by the chosen forwarded entry. */
-function fakeApp(opts: { key?: "last" | "first" | "none"; status?: (path: string, method: string) => number | undefined } = {}) {
+function fakeApp(
+  opts: {
+    key?: "last" | "first" | "none";
+    status?: (path: string, method: string) => number | undefined;
+    /** Answers first (the signed-in half of the app); undefined hands the request to the public part below. */
+    extra?: (req: { method: string; path: string; headers: Headers; body?: BodyInit | null }) => Response | undefined;
+  } = {},
+) {
   const counts = new Map<string, number>();
   const calls: { method: string; path: string; headers: Headers; init?: RequestInit }[] = [];
   const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -219,6 +228,8 @@ function fakeApp(opts: { key?: "last" | "first" | "none"; status?: (path: string
     calls.push({ method, path: url.pathname, headers, init });
     const forced = opts.status?.(url.pathname, method);
     if (forced !== undefined) return new Response(null, { status: forced });
+    const extra = opts.extra?.({ method, path: url.pathname, headers, body: init?.body as BodyInit | null | undefined });
+    if (extra) return extra;
     if (url.pathname === "/api/live" || url.pathname === "/api/health" || url.pathname === "/login") return new Response("ok", { status: 200 });
     if (url.pathname === "/api/clients") return new Response("{}", { status: 401 });
     if (url.pathname === "/account") return new Response(null, { status: 307, headers: { location: `${ORIGIN}/login` } });
@@ -374,6 +385,103 @@ describe("runSmoke with a fake fetch", () => {
       expect(c.init?.redirect).toBe("manual");
       expect(c.init?.signal).toBeInstanceOf(AbortSignal);
     }
+  });
+});
+
+describe("runSmoke with the signed-in path", () => {
+  const CLOCK = () => 1_700_000_000_000;
+  const setup = (mutation?: Break) => {
+    const auth = fakeAuth({ break: mutation, clock: CLOCK });
+    const app = fakeApp({ extra: auth.handler });
+    const lines: string[] = [];
+    const mask = createMasker([]);
+    const run = (over: Partial<Parameters<typeof runSmoke>[0]> = {}) =>
+      runSmoke({
+        base: ORIGIN, rng: seededRng(11), runId: "r1", fetchImpl: app.fetchImpl, log: (l) => lines.push(l), mask,
+        signedIn: { credentials: { email: FAKE_EMAIL, password: FAKE_PASSWORD }, countSessions: auth.countSessions, now: CLOCK },
+        ...over,
+      });
+    return { auth, app, lines, run };
+  };
+
+  it("adds ten checks to the 27, announces 37, and passes against an app that behaves", async () => {
+    const t = setup();
+    const r = await t.run();
+    expect(SIGNED_IN_COUNT).toBe(10);
+    expect(r.problems).toEqual([]);
+    expect(r.exitCode).toBe(0);
+    expect(r.results).toHaveLength(37);
+    expect(t.lines[0]).toBe(`smoke: 37 checks against ${ORIGIN}`);
+    expect(t.lines.at(-1)).toContain("37 of 37 checks ok");
+  });
+
+  it("runs them AFTER the public checks, from their own hop, which no other group uses", async () => {
+    const t = setup();
+    await t.run();
+    const hops = makeHops(seededRng(11));
+    const signedInHop = hops.signedIn;
+    const others = Object.entries(hops).filter(([k]) => k !== "signedIn").map(([, v]) => v);
+    expect(others).not.toContain(signedInHop);
+    const firstSignedIn = t.app.calls.findIndex((c) => c.headers.get("x-forwarded-for") === signedInHop);
+    const lastPublic = t.app.calls.map((c) => c.headers.get("x-forwarded-for")).lastIndexOf(hops.ipv6);
+    expect(firstSignedIn).toBeGreaterThan(lastPublic);
+    expect(t.app.calls.filter((c) => c.headers.get("x-forwarded-for") === signedInHop).length).toBeGreaterThanOrEqual(8);
+  });
+
+  it("a run without signed-in details is the same 27 as before", async () => {
+    const t = setup();
+    const r = await t.run({ signedIn: undefined });
+    expect(r.results).toHaveLength(27);
+    expect(t.lines[0]).toBe(`smoke: 27 checks against ${ORIGIN}`);
+  });
+
+  it("a read-only run never signs in, even when asked: only the six GETs go out", async () => {
+    const t = setup();
+    const r = await t.run({ readOnly: true });
+    expect(r.results).toHaveLength(6);
+    expect(t.app.calls.every((c) => c.method === "GET")).toBe(true);
+    expect(t.lines.join("\n")).not.toMatch(/s\d\d/);
+  });
+
+  it("a non-local base is still refused for writes, signed in or not, and nothing is sent", async () => {
+    const t = setup();
+    const r = await t.run({ base: "https://staging.example.com" });
+    expect(r.exitCode).toBe(2);
+    expect(t.app.calls).toHaveLength(0);
+  });
+
+  for (const [mutation, id] of [
+    ["sign_out_does_not_revoke", "s08"],
+    ["password_only_accepted", "s02"],
+    ["verify_refused", "s04"],
+    ["clients_500", "s06"],
+  ] as const) {
+    it(`${mutation} makes the whole run red and names ${id} only by id and reason`, async () => {
+      const t = setup(mutation);
+      const r = await t.run();
+      expect(r.exitCode).toBe(1);
+      expect(r.problems.join("\n")).toContain(`check_failed: ${id}`);
+      expect(r.results).toHaveLength(37);
+    });
+  }
+
+  it("prints nothing a public log must not hold, in a green run and in a red one", async () => {
+    for (const m of [undefined, "sign_out_does_not_revoke", "enable_bad_body", "stale_page_shows_owner"] as const) {
+      const t = setup(m);
+      await t.run();
+      const text = t.lines.join("\n");
+      const s = t.auth.secrets();
+      for (const leak of [s.password, s.secret, ...s.backupCodes, ...s.codes, ...s.cookies, FAKE_EMAIL]) expect(text, `${m}`).not.toContain(leak);
+    }
+  });
+
+  it("a server that dies before the signed-in part ends fails on the count, never as a pass", async () => {
+    const t = setup();
+    let n = 0;
+    const r = await t.run({ isAlive: () => ++n < 32 });
+    expect(r.exitCode).toBe(1);
+    expect(r.results.length).toBeLessThan(37);
+    expect(r.problems.join("\n")).toContain("count_mismatch");
   });
 });
 

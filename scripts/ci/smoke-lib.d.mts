@@ -15,7 +15,7 @@ export type Check = {
   expect: Expectation;
   note: string;
 };
-export type Hops = { wrongPassword: string; signOut: string; crossSite: string; burst: string; emptyEntry: string; longHeader: string; ipv6: string };
+export type Hops = { wrongPassword: string; signOut: string; crossSite: string; burst: string; emptyEntry: string; longHeader: string; ipv6: string; signedIn: string };
 export type LogFinding = { line: number; category: string; text: string };
 export type Cookie = { name: string; value: string; secure: boolean; httpOnly: boolean; maxAge: number | null; expires: number | null };
 export type Options = { dev: boolean; both: boolean; skipBuild: boolean; readOnly: boolean; base: string | null };
@@ -26,7 +26,8 @@ export function describeExpectation(expect: Expectation): string;
 export function parseSetCookie(header: string): Cookie | null;
 export function applySetCookies(jar: Map<string, string>, headers: string[], now?: number): Map<string, string>;
 export function cookieHeader(jar: Map<string, string>): string;
-export function createMasker(secrets: readonly (string | undefined)[]): (text: string) => string;
+export type Masker = ((text: string) => string) & { add: (...values: (string | undefined)[]) => void };
+export function createMasker(secrets: readonly (string | undefined)[]): Masker;
 export function makeHops(rng?: () => number): Hops;
 export function buildManifest(ctx: { origin: string; runId: string; hops: Hops }): Check[];
 export function selectChecks(manifest: Check[], readOnly: boolean): Check[];
