@@ -1,6 +1,6 @@
 # AWS staging setup: Sam's click-by-click guide
 
-For PROGRESS decision 22: a public **staging** copy of the app (a container on ECS Express Mode in `us-east-1`), **synthetic data only**, deployed by hand from GitHub Actions. This guide is what only Sam can do in the AWS, Neon and GitHub consoles. It ends with the service running on a `*.on.aws` address and the deploy workflow (`deploy-staging`, PR B) able to replace the image. The order matters: the push-only image run (step 7) comes **before** the service is created (step 8), and it needs PR B merged first.
+For PROGRESS decision 22: a public **staging** copy of the app (a container on ECS Express Mode in `us-east-2`, Ohio, the only region this AWS project uses), **synthetic data only**, deployed by hand from GitHub Actions. This guide is what only Sam can do in the AWS, Neon and GitHub consoles. It ends with the service running on a `*.on.aws` address and the deploy workflow (`deploy-staging`, PR B) able to replace the image. The order matters: the push-only image run (step 7) comes **before** the service is created (step 8), and it needs PR B merged first.
 
 **How to use it.** Do the steps in order. Each step ends with **You should see**; if you do not see it, stop there and tell platform-ops what you did see (the error text is fine to share, a secret never is). Nothing here is a hurry: every step can wait a day.
 
@@ -9,7 +9,8 @@ For PROGRESS decision 22: a public **staging** copy of the app (a container on E
 - **Never use the AWS root account again after step 1.** Root keeps its MFA and stays locked away. Create no access keys for root.
 - **Never put the Neon owner connection string (`DATABASE_URL_UNPOOLED`) in AWS or GitHub.** It lives on your laptop only, for migrations and `bootstrap-owner`.
 - **Synthetic data only.** Staging is not covered by any BAA. No real client, no real practice, no real name goes in.
-- The commands use a shell variable for the profile so you can copy them as they are. Run them in your own terminal.
+- **Region: Ohio (`us-east-2`) only.** Your project is locked to it. Do not switch the console to another region: the console says other regions need "advanced features", which cannot be undone (see the note at the top of step 1). Every AWS command below is for Ohio.
+- **AWS commands run in AWS CloudShell** (the terminal icon in the console's top bar, with the region set to **US East (Ohio)**), not on your laptop, so no access key or profile ever exists on your laptop. The Neon and `npm` commands in step 5 still run in your own terminal on your laptop, because the repository is there.
 
 **What is verified and what is not.** I (platform-ops) have no AWS access and **ran none of the AWS or Neon steps**. The role-creation commands, the `create`, `update` and `delete` options and the Express defaults below were read from AWS's own documentation on 2026-12-03 (links in "Sources" at the end). Console click paths are written from how the console is normally laid out and **may differ on your screen**: when a label differs, trust the screen and keep the intent. The full list of what is unverified is at the end. The one thing I did run: a value set in your shell beats the same name in `.env.local` when you run `npm run db:migrate` (checked with Node 24 on 2026-12-03), which step 5 relies on.
 
@@ -17,19 +18,15 @@ For PROGRESS decision 22: a public **staging** copy of the app (a container on E
 
 ## 0. Before you start
 
-You need: this repository checked out, Node 24, a phone with an authenticator app, a password manager, and the AWS CLI v2:
-
-```sh
-brew install awscli
-aws --version        # aws-cli/2.x
-```
+You need: this repository checked out on your laptop (for step 5 only), Node 24, a phone with an authenticator app, and a password manager. **You do not install the AWS CLI**: CloudShell has it ready (its user guide lists the AWS CLI among its pre-installed software; I did not see your screen).
 
 Pick the names once and keep them (the guide uses these everywhere):
 
 | Thing | Name |
 |---|---|
-| Region | `us-east-1` |
-| AWS CLI profile | `aireport-admin` |
+| Region | `us-east-2` (Ohio) |
+| Where AWS commands run | AWS CloudShell, region US East (Ohio), signed in as your IAM admin user |
+| IAM admin user | `aireport-admin` |
 | ECR repository | `aireport-staging` |
 | Express service | `aireport-staging` |
 | GitHub repository | `samtejeda/ai-report-generator` |
@@ -41,7 +38,7 @@ Pick the names once and keep them (the guide uses these everywhere):
 
 You said the account may be on the AWS Free plan or may already be paid, and that you found no upgrade button. **Assume nothing.** If any command or console page answers that the service, feature or action is not available, not allowed, or needs a paid plan or a subscription:
 
-1. **Stop.** Do not try to work around it (a different region, a different service, a second account).
+1. **Stop.** Do not try to work around it (a different region, which is exactly the irreversible "advanced features" switch; a different service; a second account).
 2. Copy the error text (it holds no secret; check that no key or account number you want private is in it) and tell platform-ops which step it was.
 3. To find out how to upgrade: open the AWS console, search **Billing and Cost Management**, and look for **Account plan** (or **Free tier** and then a banner about the plan). I cannot confirm which label your account shows. If there is nothing, open **Support Center, Create case, Account and billing** and ask: "Which plan is this account on, and how do I upgrade to a paid plan so ECS, load balancers and ECR are available?" A billing case is free.
 4. Keep your $75 budget alert and spend limit whatever you decide. Tell platform-ops what you decide, because decision 22 and `docs/COSTS.md` assume a paid-style bill of about $48 to $70 a month for staging (**fixed, always on, unverified until Cost Explorer shows a real day**).
@@ -50,58 +47,41 @@ You said the account may be on the AWS Free plan or may already be paid, and tha
 
 ## 1. An admin login, so root is never used again
 
-**Choice: IAM Identity Center, not an IAM user.** Why: (a) the command line gets short-lived credentials (`aws sso login`, a few hours), so there is **no long-lived access key on your laptop at all**, which an IAM user would need; (b) MFA is enforced in one place for console and CLI; (c) when a second person at Vista needs access, you add a user to a group instead of sharing anything. Cost: free. Downside: a few more screens than an IAM user, and, as I understand it, it creates an AWS Organization behind the scenes (free; your account becomes its management account; unverified). **Fallback if Identity Center is blocked on your plan:** an IAM user with `AdministratorAccess`, MFA, console only, and the same commands run in **AWS CloudShell** (the terminal icon in the console), so you still create no access key.
+> **Read this before you click anything in this step.** Your console says that using **other regions** needs **"advanced features"**, and (as you described it to me; I have not seen the screen and cannot quote it) that turning them on is **irreversible, deletes your spend limit, and turns the account into a multi-account organization**. **Do not click that.** This whole guide is written for Ohio (`us-east-2`) so you never need it. The same rule applies to anything labeled **Enable**, **Upgrade**, **Get started** or **Create organization** next to **IAM Identity Center** or **AWS Organizations**: this step does not use either. If any screen in this guide asks you to turn on an organization feature, **stop and tell platform-ops**. Read the wording of any confirmation box yourself; if it mentions your spend limit, an organization or "cannot be undone", the answer is Cancel.
 
-### 1.1 Turn it on
+**Choice (changed 2026-12-03): an IAM admin user with MFA, console only, not Identity Center.** Why: IAM Identity Center may create an AWS Organization behind the scenes and so may trigger the irreversible activation above (I could not verify that, and the downside cannot be undone); an IAM user needs neither. What it costs: nothing. The usual downside of an IAM user is a long-lived access key on your laptop; **you will create none**, because every command runs in CloudShell with the credentials of your console sign-in. (Identity Center stays a possible later move when a second person at Vista needs access and your account is ready for an organization; that is a separate decision, not part of this guide.)
 
-1. Sign in once more as **root** (this is the last time for routine work). Top right region selector: choose **US East (N. Virginia) us-east-1**. Identity Center lives in one region; pick this one and keep it.
-2. Search **IAM Identity Center**, open it, choose **Enable**. If it asks "Organizations instance or account instance", choose **Enable with AWS Organizations** (the organization instance) unless the screen says that is unavailable, then take the account instance and tell platform-ops.
-3. **You should see:** the Identity Center dashboard with an **AWS access portal URL** like `https://d-xxxxxxxxxx.awsapps.com/start`. Copy it into your password manager.
+### 1.1 Create the admin user (as root, for the last time)
 
-### 1.2 Require MFA for everyone
+1. Sign in as **root**. Top right region selector: choose **US East (Ohio) us-east-2** and keep it for the rest of this guide.
+2. Search **IAM**, left menu **Users**, **Create user**.
+3. User name `aireport-admin`. Tick **Provide user access to the AWS Management Console**. If it asks which kind of user, choose **I want to create an IAM user** (not Identity Center, even if the screen recommends it). Choose **Custom password**, type a long password from your password manager (typing it into the console is fine; never into chat), and **untick** "Users must create a new password at next sign-in". Next.
+4. **Set permissions**: **Attach policies directly**, search `AdministratorAccess`, tick it (the AWS managed one). Next, **Create user**.
+5. **You should see:** the user in the list. On the success screen copy the **Console sign-in URL** (`https://<12 digits>.signin.aws.amazon.com/console`) into your password manager. **Do not create an access key** for this user, now or later: skip any "Create access key" button.
 
-1. Identity Center, left menu **Settings**, tab **Authentication**, **Multi-factor authentication**, **Configure**.
-2. Set **Prompt users for MFA** to **Every time they sign in**, **Users can authenticate with**: **Authenticator apps** (also allow **Security keys and built-in authenticators** if you use a passkey), **If a user does not yet have a registered MFA device**: **Require them to register an MFA device at sign in**. Save.
-3. **You should see:** the Authentication tab showing MFA as required.
+### 1.2 Turn on MFA for that user (before anything else)
 
-### 1.3 Create your admin user and permission
+1. Sign out of root. Open the sign-in URL from 1.1 in a private window, choose **IAM user**, and sign in as `aireport-admin`.
+2. Top right account name, **Security credentials**, **Multi-factor authentication (MFA)**, **Assign MFA device**. Name `aireport-admin-phone`, **Authenticator app**, scan the QR code, enter two consecutive codes. **Add MFA**.
+3. Sign out and sign in again.
+4. **You should see:** after the password, a prompt for the six-digit code, then the console with **Ohio** in the region selector and the account name `aireport-admin @ <account>` top right. In **Security credentials** the MFA device is listed and **Access keys** is empty.
 
-1. **Users**, **Add user**. Username: your email or a short name. Email: your own address. Fill first and last name. Next, skip groups, **Add user**. An email arrives: follow it, set a password (password manager), and register your authenticator app when asked.
-2. **Permission sets**, **Create permission set**, **Predefined permission set**, **AdministratorAccess**, Next. Name it `AdministratorAccess`. **Session duration: 4 hours.** Create.
-3. **AWS accounts**, tick your account, **Assign users or groups**, choose your user, Next, choose `AdministratorAccess`, Next, **Submit**.
-4. **You should see:** "Account assignment ... successful" (it can take a minute).
+### 1.3 Open CloudShell and set it up
 
-### 1.4 Sign in as the admin and set up the command line
-
-1. Sign out of root. Open the access portal URL from 1.1 in a private window, sign in with your new user and MFA. **You should see:** your account with a role `AdministratorAccess` and the links **Management console** and **Access keys**.
-2. In your terminal (`aws configure sso` asks questions; use these answers):
+1. In the console top bar click the **CloudShell** icon (a `>_` terminal) while the region is **US East (Ohio)**. The first start takes a minute.
+2. Run these once per CloudShell session (a new session or a new tab forgets them):
 
 ```sh
-aws configure sso
-#  SSO session name:            aireport
-#  SSO start URL:               <the access portal URL from 1.1>
-#  SSO region:                  us-east-1
-#  SSO registration scopes:     sso:account:access   (press Enter for the default)
-#  (a browser opens: approve it)   choose your account, role AdministratorAccess
-#  Default client Region:       us-east-1
-#  Default output format:       json
-#  Profile name:                aireport-admin
-
-aws sso login --profile aireport-admin
-aws sts get-caller-identity --profile aireport-admin
-```
-
-3. **You should see:** JSON with `Account`, `UserId` and an `Arn` containing `assumed-role/AWSReservedSSO_AdministratorAccess_...`. That is your admin. From here every command ends with `--profile aireport-admin --region us-east-1`, or you export them once per terminal:
-
-```sh
-export AWS_PROFILE=aireport-admin AWS_REGION=us-east-1
+export AWS_REGION=us-east-2 AWS_DEFAULT_REGION=us-east-2
 export ACCOUNT_ID="$(aws sts get-caller-identity --query Account --output text)"
-echo "$ACCOUNT_ID"      # 12 digits; not a secret, but keep it out of the repository
+echo "$ACCOUNT_ID"                                  # 12 digits; not a secret, but keep it out of the repository
+aws sts get-caller-identity --query Arn --output text
+aws configure list | grep -i region                  # region  us-east-2
 ```
 
-(When the 4 hours pass, run `aws sso login` again.)
+3. **You should see:** 12 digits, then an Arn ending `:user/aireport-admin`, then `us-east-2` on the region line. If the Arn ends with `:root`, you signed in as root: sign out and use the IAM user. CloudShell keeps files in your home folder (1 GB per region, per its user guide), which is where step 3.3 and step 8.2 write their small JSON files; **never paste a secret into CloudShell**.
 
-### 1.5 Lock root away
+### 1.4 Lock root away
 
 1. Sign in once more as root only to check, then never again: top right account name, **Security credentials**. **You should see:** **Access keys: none**, and an **MFA device** listed. If an access key exists, **delete** it.
 2. Keep the root password and MFA in the password manager. Do not sign in as root for any step below.
@@ -110,7 +90,7 @@ echo "$ACCOUNT_ID"      # 12 digits; not a secret, but keep it out of the reposi
 
 ## 2. The ECR repository (and the first test of whether your plan allows what we need)
 
-Create the repository. **This is the first real test:** if it is refused, read "If a step says the service is blocked" above before going on.
+**Run in CloudShell** (Ohio; if it is a new session, repeat the three `export` lines from 1.3 first). Create the repository. **This is the first real test:** if it is refused, read "If a step says the service is blocked" above before going on.
 
 ```sh
 aws ecr create-repository \
@@ -130,13 +110,13 @@ aws ecr put-lifecycle-policy --repository-name aireport-staging --lifecycle-poli
 '{"rules":[{"rulePriority":1,"description":"keep the last 10 images","selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":10},"action":{"type":"expire"}}]}'
 ```
 
-**You should see:** the first command prints JSON with `"repositoryUri": "<ACCOUNT_ID>.dkr.ecr.us-east-1.amazonaws.com/aireport-staging"`, `"imageTagMutability": "IMMUTABLE"` and `"scanOnPush": true`. The second prints the policy back. Console check: **ECR, Private repositories** lists `aireport-staging`. Write the URI down (not secret).
+**You should see:** the first command prints JSON with `"repositoryUri": "<ACCOUNT_ID>.dkr.ecr.us-east-2.amazonaws.com/aireport-staging"`, `"imageTagMutability": "IMMUTABLE"` and `"scanOnPush": true`. The second prints the policy back. Console check: **ECR, Private repositories** lists `aireport-staging`. Write the URI down (not secret).
 
 ---
 
 ## 3. GitHub OIDC provider and the deploy role (this repository, the `staging` environment only)
 
-GitHub Actions will prove who it is to AWS with a short-lived token. There is **no AWS access key anywhere in GitHub**.
+GitHub Actions will prove who it is to AWS with a short-lived token. There is **no AWS access key anywhere in GitHub**. **Run every command in this step in CloudShell** (Ohio; repeat the `export` lines from 1.3 if the session is new). IAM roles and the OIDC provider are account-wide, not per region, but the ARNs in the policy below name Ohio.
 
 ### 3.1 The identity provider (once per account)
 
@@ -172,7 +152,7 @@ aws iam attach-role-policy --role-name ecsInfrastructureRoleForExpressServices \
 aws iam put-role-policy --role-name ecsTaskExecutionRole --policy-name read-staging-parameters --policy-document "{
   \"Version\":\"2012-10-17\",
   \"Statement\":[{\"Sid\":\"ReadOnlyTheStagingParameters\",\"Effect\":\"Allow\",\"Action\":\"ssm:GetParameters\",
-    \"Resource\":\"arn:aws:ssm:us-east-1:${ACCOUNT_ID}:parameter/aireport/staging/*\"}]
+    \"Resource\":\"arn:aws:ssm:us-east-2:${ACCOUNT_ID}:parameter/aireport/staging/*\"}]
 }"
 ```
 
@@ -183,7 +163,7 @@ aws iam put-role-policy --role-name ecsTaskExecutionRole --policy-name read-stag
 The trust policy is the whole security of this step: it names this repository **and** the `staging` environment, so a workflow on another branch, another repository or another environment cannot get the role.
 
 ```sh
-mkdir -p ~/aireport-aws && cd ~/aireport-aws     # outside the repository, on purpose
+mkdir -p ~/aireport-aws && cd ~/aireport-aws     # in CloudShell, never inside the repository
 
 cat > trust-staging.json <<EOF
 {
@@ -220,10 +200,10 @@ cat > deploy-policy.json <<EOF
       "Action": [ "ecr:BatchCheckLayerAvailability", "ecr:InitiateLayerUpload", "ecr:UploadLayerPart",
                   "ecr:CompleteLayerUpload", "ecr:PutImage", "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer",
                   "ecr:DescribeImages", "ecr:DescribeImageScanFindings" ],
-      "Resource": "arn:aws:ecr:us-east-1:${ACCOUNT_ID}:repository/aireport-staging" },
+      "Resource": "arn:aws:ecr:us-east-2:${ACCOUNT_ID}:repository/aireport-staging" },
     { "Sid": "EcsOneService", "Effect": "Allow",
       "Action": [ "ecs:UpdateExpressGatewayService", "ecs:DescribeExpressGatewayService", "ecs:DescribeServices" ],
-      "Resource": "arn:aws:ecs:us-east-1:${ACCOUNT_ID}:service/default/aireport-staging*" },
+      "Resource": "arn:aws:ecs:us-east-2:${ACCOUNT_ID}:service/default/aireport-staging*" },
     { "Sid": "EcsTaskDefinitions", "Effect": "Allow",
       "Action": [ "ecs:RegisterTaskDefinition", "ecs:DescribeTaskDefinition" ], "Resource": "*" },
     { "Sid": "PassOnlyTheTwoEcsRoles", "Effect": "Allow", "Action": "iam:PassRole",
@@ -265,8 +245,8 @@ The container reads these at start, through the execution role from 3.2. **Only 
 
 ### 4.1 `BETTER_AUTH_SECRET`
 
-1. In your terminal, put a fresh random value on your clipboard without showing it: `openssl rand -base64 32 | pbcopy`
-2. AWS console (as the admin from the access portal, region **us-east-1**): search **Systems Manager**, left menu **Parameter Store**, **Create parameter**.
+1. In your **laptop** terminal, put a fresh random value on your clipboard without showing it: `openssl rand -base64 32 | pbcopy`
+2. AWS console (signed in as `aireport-admin`, region **US East (Ohio)**): search **Systems Manager**, left menu **Parameter Store**, **Create parameter**.
 3. **Name** `/aireport/staging/BETTER_AUTH_SECRET`. **Tier** Standard. **Type** **SecureString**. **KMS key source** *My current account*, key `alias/aws/ssm` (the default). **Value**: paste (⌘V). **Create parameter**.
 4. Empty the clipboard: `pbcopy < /dev/null`.
 
@@ -284,12 +264,12 @@ A **new, separate** Neon project, never a branch of dev. Neon's Free plan has no
 
 ### 5.1 Create the project
 
-1. Neon console, **New project**. Name `aireport-staging`, **Postgres 18** (the dev project is on 18), region **AWS US East 1 (N. Virginia)** (same region as the app).
+1. Neon console, **New project**. Name `aireport-staging`, **Postgres 18** (the dev project is on 18), region **AWS US East 2 (Ohio)** (`aws-us-east-2`, the same region as the app, so the app and its database sit together).
 2. **You should see:** the project dashboard with a default branch `main`, a database `neondb`, and a role `neondb_owner`. **Do not copy any connection string into chat or a file.**
 
 ### 5.2 Get the two host names (not the passwords yet)
 
-On the dashboard, **Connect**. With **Connection pooling** switched **off** the host is `ep-xxxx.us-east-1.aws.neon.tech` (direct, for the owner). With it **on** the host is `ep-xxxx-pooler.us-east-1.aws.neon.tech` (pooled, for the app). Note the endpoint name `ep-xxxx` (it is not a secret and `npm run db:status` prints it so you can confirm which database you are touching).
+On the dashboard, **Connect**. With **Connection pooling** switched **off** the host is `ep-xxxx.us-east-2.aws.neon.tech` (direct, for the owner). With it **on** the host is `ep-xxxx-pooler.us-east-2.aws.neon.tech` (pooled, for the app). Note the endpoint name `ep-xxxx` (it is not a secret and `npm run db:status` prints it so you can confirm which database you are touching).
 
 ### 5.3 Run the migrations on staging, from your laptop
 
@@ -357,13 +337,13 @@ The practice's `inference_endpoint` is **unset**, so "Generate" answers `409 inf
 
 Build each URL in your terminal without echoing it, and paste into the console. The shape is the **pooled** host with the **login role**, not the owner:
 
-`postgresql://app_login_staging:<first password>@ep-xxxx-pooler.us-east-1.aws.neon.tech/neondb?sslmode=require`
-`postgresql://auth_login_staging:<second password>@ep-xxxx-pooler.us-east-1.aws.neon.tech/neondb?sslmode=require`
+`postgresql://app_login_staging:<first password>@ep-xxxx-pooler.us-east-2.aws.neon.tech/neondb?sslmode=require`
+`postgresql://auth_login_staging:<second password>@ep-xxxx-pooler.us-east-2.aws.neon.tech/neondb?sslmode=require`
 
 1. Parameter Store, **Create parameter**, name `/aireport/staging/DATABASE_URL`, SecureString, default key, value = the first URL (type it in the console). Create.
 2. Same for `/aireport/staging/AUTH_DATABASE_URL` with the second URL.
 
-**You should see:** `aws ssm describe-parameters --parameter-filters "Key=Path,Values=/aireport/staging" --query 'Parameters[].Name' --output text` lists all four names. Neither password is in any file or message.
+**You should see** (in CloudShell): `aws ssm describe-parameters --parameter-filters "Key=Path,Values=/aireport/staging" --query 'Parameters[].Name' --output text` lists all four names. Neither password is in any file or message.
 
 ---
 
@@ -378,7 +358,7 @@ Settings you click in the GitHub repository (**Settings, Environments**). I cann
 
 | Variable | Value |
 |---|---|
-| `AWS_REGION` | `us-east-1` |
+| `AWS_REGION` | `us-east-2` |
 | `AWS_DEPLOY_ROLE_ARN` | the ARN from 3.3 |
 | `ECR_REPOSITORY` | `aireport-staging` |
 | `ECS_SERVICE_ARN` | filled in after step 8.2 |
@@ -401,19 +381,19 @@ The Express service needs an image to exist before it can be created, and the de
 2. The run stops at "Review deployments" (the `staging` environment's required reviewer is you): open the run, **Review deployments**, tick `staging`, **Approve and deploy**. (The build, the audit and the smoke test run **before** this prompt; only the push waits for you.)
 3. Wait about 5 to 10 minutes.
 
-**You should see:** the run green; on the run's **Summary** page the lines `mode: push_only`, `image tag: sha-<12 characters>`, `image digest: sha256:<64 hex>`, `pushed by this run: true`, `scan: COMPLETE; critical=0 high=n medium=n low=n other=n`, and `service: not touched`. Console check: **ECR, aireport-staging** lists the image with that tag. In your terminal you can read the same facts:
+**You should see:** the run green; on the run's **Summary** page the lines `mode: push_only`, `image tag: sha-<12 characters>`, `image digest: sha256:<64 hex>`, `pushed by this run: true`, `scan: COMPLETE; critical=0 high=n medium=n low=n other=n`, and `service: not touched`. Console check: **ECR, aireport-staging** lists the image with that tag. In **CloudShell** you can read the same facts:
 
 ```sh
 aws ecr describe-images --repository-name aireport-staging --query 'sort_by(imageDetails,&imagePushedAt)[-1].[imageTags[0],imageDigest]' --output text
 ```
 
-Keep the **tag** (`sha-...`) for step 8.3. A scan with `CRITICAL` findings makes the run fail **after** the push (the image stays in ECR, nothing is deployed); do not create the service with it, and send platform-ops the counts (not the package details, which are public anyway).
+Keep the **tag** (`sha-...`) for step 8.2. A scan with `CRITICAL` findings makes the run fail **after** the push (the image stays in ECR, nothing is deployed); do not create the service with it, and send platform-ops the counts (not the package details, which are public anyway).
 
 ---
 
 ## 8. Create the Express service (once)
 
-The image from step 7 is in ECR, so the service can be created now. After this, every image change goes through the deploy workflow (`mode = deploy`), never by hand.
+The image from step 7 is in ECR, so the service can be created now. **Run every command in this step in CloudShell** (Ohio; the `export` lines from 1.3 first, because `ACCOUNT_ID` is used below). After this, every image change goes through the deploy workflow (`mode = deploy`), never by hand.
 
 ### 8.1 Check the network assumptions
 
@@ -429,8 +409,8 @@ aws ec2 describe-subnets --filters Name=default-for-az,Values=true --query 'Subn
 ### 8.2 The service definition and the create command
 
 ```sh
-cd ~/aireport-aws
-ECR_URI="${ACCOUNT_ID}.dkr.ecr.us-east-1.amazonaws.com/aireport-staging"
+mkdir -p ~/aireport-aws && cd ~/aireport-aws
+ECR_URI="${ACCOUNT_ID}.dkr.ecr.us-east-2.amazonaws.com/aireport-staging"
 TAG="sha-<the 12 characters from step 7>"
 DIGEST="$(aws ecr describe-images --repository-name aireport-staging --image-ids imageTag="${TAG}" --query 'imageDetails[0].imageDigest' --output text)"
 
@@ -444,10 +424,10 @@ cat > primary-container.json <<EOF
     { "name": "TRUSTED_PROXY_HOPS", "value": "1" }
   ],
   "secrets": [
-    { "name": "DATABASE_URL",        "valueFrom": "arn:aws:ssm:us-east-1:${ACCOUNT_ID}:parameter/aireport/staging/DATABASE_URL" },
-    { "name": "AUTH_DATABASE_URL",   "valueFrom": "arn:aws:ssm:us-east-1:${ACCOUNT_ID}:parameter/aireport/staging/AUTH_DATABASE_URL" },
-    { "name": "BETTER_AUTH_SECRET",  "valueFrom": "arn:aws:ssm:us-east-1:${ACCOUNT_ID}:parameter/aireport/staging/BETTER_AUTH_SECRET" },
-    { "name": "BETTER_AUTH_URL",     "valueFrom": "arn:aws:ssm:us-east-1:${ACCOUNT_ID}:parameter/aireport/staging/BETTER_AUTH_URL" }
+    { "name": "DATABASE_URL",        "valueFrom": "arn:aws:ssm:us-east-2:${ACCOUNT_ID}:parameter/aireport/staging/DATABASE_URL" },
+    { "name": "AUTH_DATABASE_URL",   "valueFrom": "arn:aws:ssm:us-east-2:${ACCOUNT_ID}:parameter/aireport/staging/AUTH_DATABASE_URL" },
+    { "name": "BETTER_AUTH_SECRET",  "valueFrom": "arn:aws:ssm:us-east-2:${ACCOUNT_ID}:parameter/aireport/staging/BETTER_AUTH_SECRET" },
+    { "name": "BETTER_AUTH_URL",     "valueFrom": "arn:aws:ssm:us-east-2:${ACCOUNT_ID}:parameter/aireport/staging/BETTER_AUTH_URL" }
   ]
 }
 EOF
@@ -468,7 +448,7 @@ What each choice is: the image **by digest** (exactly what you pushed); port **3
 
 **If it fails right away with "Unable to assume the service linked role" or another assume-role error,** the new roles have not spread yet: wait a minute and run the identical command again (AWS's guide says this). **If it says the plan does not allow it,** see "If a step says the service is blocked".
 
-**You should see:** the monitor output reaching an active state, and a service with an address of the form `https://aireport-staging-....ecs.us-east-1.on.aws/` (the exact name may carry a suffix). Get it and the service ARN any time:
+**You should see:** the monitor output reaching an active state, and a service with an address of the form `https://aireport-staging-....ecs.us-east-2.on.aws/` (the exact name may carry a suffix). Get it and the service ARN any time:
 
 ```sh
 aws ecs describe-express-gateway-service --service-arn <the service ARN printed above>
@@ -512,6 +492,8 @@ aws logs put-retention-policy --log-group-name "$LG" --retention-in-days 30
 
 ## 9. Pause and delete
 
+The AWS commands here also run in CloudShell (Ohio).
+
 ### What staging costs, in plain words
 
 Staging is a **fixed, always-on cost, not a per-user cost**: the load balancer, three public IPv4 addresses, the one running task and the logs bill every hour whether anyone signs in or not. `docs/COSTS.md` carries the estimate (**about $48 to $70 a month, an estimate that is unverified until Cost Explorer shows a real day**). **Pausing the task does not stop the load balancer or the IP addresses.** The only way to stop most of the charge is to **delete** the service.
@@ -538,7 +520,7 @@ aws ecs delete-express-gateway-service --service-arn <service ARN> --monitor-res
 
 AWS's reference says this stops the tasks and removes the load balancer, target groups, security groups and scaling policies. **You should see:** the service go to DRAINING and then disappear; afterwards `aws elbv2 describe-load-balancers --query 'LoadBalancers[].LoadBalancerName'` no longer lists the staging balancer (a balancer shared with another Express service stays until the last one is gone; there is only this one).
 
-What is **left** after a delete, and costs little or nothing: the ECR images (cents a month; the lifecycle rule keeps 10), the log group (`aws logs delete-log-group --log-group-name "$LG"` removes it), the SSM parameters (free), the IAM roles and the OIDC provider (free), the Neon project (Free plan). To remove them all: delete the parameters, the repository (`aws ecr delete-repository --repository-name aireport-staging --force`), the three roles, the provider, and the Neon project. **Do not delete anything else, and never the `audit_log` or a database table by hand.** To come back later: re-run step 7.3 with a current image (the roles, repository and parameters can stay).
+What is **left** after a delete, and costs little or nothing: the ECR images (cents a month; the lifecycle rule keeps 10), the log group (`aws logs delete-log-group --log-group-name "$LG"` removes it), the SSM parameters (free), the IAM roles and the OIDC provider (free), the Neon project (Free plan). To remove them all: delete the parameters, the repository (`aws ecr delete-repository --repository-name aireport-staging --force`), the three roles, the provider, and the Neon project. **Do not delete anything else, and never the `audit_log` or a database table by hand.** To come back later: re-run step 8.2 with a current image (the roles, repository and parameters can stay).
 
 ---
 
@@ -547,12 +529,14 @@ What is **left** after a delete, and costs little or nothing: the ECR images (ce
 0. **The push-only run itself** (step 7): the workflow is written and its structure is tested, but it has never run against AWS; its first real run is also the first test of the deploy role's policy (step 3.3).
 I ran **none** of the AWS, Neon or GitHub steps; there is no AWS account access from here. Specifically unverified:
 
-1. **Console labels and click paths** (Identity Center, Parameter Store, Neon, GitHub environments) are written from how they normally look; yours may differ.
-2. **Identity Center on your plan**, and whether it can be enabled with an Organizations instance on a Free-plan account; the IAM user in CloudShell is the fallback.
+1. **Console labels and click paths** (IAM, CloudShell, Parameter Store, Neon, GitHub environments) are written from how they normally look; yours may differ.
+2. **The wording and effect of the "advanced features" screen.** I only have your description (irreversible, removes the spend limit, makes the account a multi-account organization). I have not seen it, and I could not confirm from AWS documentation which screens trigger it. Whether Identity Center would have triggered it is also unknown; that is why this guide uses an IAM user. If any screen in steps 1 to 9 mentions organizations, regions or your spend limit, stop.
+2a. **CloudShell on your account**: that it opens, signs you in as the IAM user, has the AWS CLI, and keeps your files between sessions (AWS's CloudShell guide says it does, with 1 GB per region and the AWS CLI pre-installed; I have not seen your account). CloudShell is listed with an Ohio endpoint.
+2b. **Ohio availability.** Read from AWS documentation on 2026-12-03: ECS, ECR, Systems Manager (Parameter Store), Elastic Load Balancing and CloudShell all list `us-east-2` service endpoints; AWS's Fargate page lists Linux containers on Fargate in US East (Ohio); the Express Mode page says it "is available in all AWS Regions where Amazon ECS and Fargate are supported". **Not verified:** a per-region list for Express Mode itself (none found; the claim above is AWS's general statement), whether a default VPC with two public subnets exists in Ohio on your account (step 8.1 checks), the `*.ecs.us-east-2.on.aws` address (format taken from the docs, never seen), and whether the Free plan restricts any of these services in Ohio. The prices in `docs/COSTS.md` were not checked for Ohio; I expect no difference but have not verified it.
 3. **ECR, ECS Express Mode, load balancers and public IPs on your account's plan** (the whole point of step 2 is to find out). I do not know whether your account is Free or paid.
 4. **Whether `--thumbprint-list` is still required** by your CLI for the GitHub provider.
 5. **The deploy policy's completeness.** The action names come from AWS's documentation of ECR and ECS Express; the `ReadForTheDeployCheck` group is a guess at what `--monitor-resources` reads. Expect one `AccessDenied` correction at the first real deploy.
-6. **CPU and memory units for `--cpu 512 --memory 1024`.** AWS's CLI reference gives defaults of 256 and 512 (MiB), while its Express guide says 1 vCPU and 2 GB and shows `--cpu 2 --memory 4`. I used the CLI reference's units. After step 7.3, `describe-express-gateway-service` must show 0.5 vCPU and 1 GB; if it shows something else, tell platform-ops before deploying.
+6. **CPU and memory units for `--cpu 512 --memory 1024`.** AWS's CLI reference gives defaults of 256 and 512 (MiB), while its Express guide says 1 vCPU and 2 GB and shows `--cpu 2 --memory 4`. I used the CLI reference's units. After step 8.2, `describe-express-gateway-service` must show 0.5 vCPU and 1 GB; if it shows something else, tell platform-ops before deploying.
 7. **The Express address format** (the docs say `https://<service-name>.ecs.<region>.on.aws/`, with a generated suffix in the examples).
 8. **Restarting the task with `stop-task`** to re-read SSM on an Express service (ordinary ECS behaviour; not tried on Express).
 9. **Pause to zero tasks** on Express (step 9).
@@ -564,5 +548,6 @@ I ran **none** of the AWS, Neon or GitHub steps; there is no AWS account access 
 ## Sources (read 2026-12-03)
 
 - AWS ECS Developer Guide, "Create your first Express Mode service using the AWS CLI" (role commands, example `create-express-gateway-service`) and "Resources created by Express Mode services" (defaults: cluster, load balancer, health check, scaling, IAM roles).
+- AWS General Reference, service endpoints (ECS, ECR, Systems Manager, Elastic Load Balancing, CloudShell); ECS Developer Guide, "Amazon ECS Express Mode" (Availability) and "Supported Regions for Amazon ECS on AWS Fargate"; CloudShell User Guide (compute environment, persistent storage), all read 2026-12-03.
 - AWS CLI reference: `ecs create-express-gateway-service`, `update-express-gateway-service`, `delete-express-gateway-service`.
 - This repository: `docs/RUNBOOK.md` (database roles, authentication role, health check, client address), `docs/COSTS.md`, `.env.example`, `lib/env.ts`, `scripts/bootstrap-owner.mjs`, `scripts/seed-report-template.mjs`, PROGRESS decision 22.
