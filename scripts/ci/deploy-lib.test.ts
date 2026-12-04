@@ -3,7 +3,7 @@ import { REQUIRED_CHECKS, currentContainer, evaluateGate, imageRef, imageTagFor,
 
 const SHA = "0123456789abcdef0123456789abcdef01234567";
 const DIGEST = `sha256:${"a".repeat(64)}`;
-const REGISTRY = "123456789012.dkr.ecr.us-east-1.amazonaws.com";
+const REGISTRY = "123456789012.dkr.ecr.us-east-2.amazonaws.com";
 const REF = `${REGISTRY}/aireport-staging@${DIGEST}`;
 const run = (name: string, conclusion: string | null = "success", extra: object = {}) => ({ name, status: conclusion === null ? "in_progress" : "completed", conclusion, id: 1, started_at: "2026-12-03T10:00:00Z", ...extra });
 const green = (names = REQUIRED_CHECKS) => names.map((n) => run(n));
@@ -86,8 +86,8 @@ const described = (over: object = {}) => ({
     status: { statusCode: "ACTIVE" },
     activeConfigurations: [
       {
-        primaryContainer: { image: REF, containerPort: 3000, environment: [{ name: "INFERENCE_MODE", value: "stub" }], secrets: [{ name: "DATABASE_URL", valueFrom: "arn:aws:ssm:us-east-1:123456789012:parameter/aireport/staging/DATABASE_URL" }] },
-        ingressPaths: [{ accessType: "PUBLIC", endpoint: "aireport-staging-ab12.ecs.us-east-1.on.aws" }],
+        primaryContainer: { image: REF, containerPort: 3000, environment: [{ name: "INFERENCE_MODE", value: "stub" }], secrets: [{ name: "DATABASE_URL", valueFrom: "arn:aws:ssm:us-east-2:123456789012:parameter/aireport/staging/DATABASE_URL" }] },
+        ingressPaths: [{ accessType: "PUBLIC", endpoint: "aireport-staging-ab12.ecs.us-east-2.on.aws" }],
         ...over,
       },
     ],
@@ -110,10 +110,10 @@ describe("the service description", () => {
     for (const bad of ["nginx:latest", `${REGISTRY}/r:tag`, `${REF} --x`]) expect(() => withImage({ image: REF, containerPort: 3000 }, bad), bad).toThrow("bad_image_ref");
   });
   it("gives the public origin as https and only for an Express address", () => {
-    expect(serviceOrigin(described())).toBe("https://aireport-staging-ab12.ecs.us-east-1.on.aws");
-    expect(serviceOrigin(described({ ingressPaths: [{ accessType: "PUBLIC", endpoint: "https://aireport-staging-ab12.ecs.us-east-1.on.aws/" }] }))).toBe("https://aireport-staging-ab12.ecs.us-east-1.on.aws");
-    for (const bad of ["evil.example.com", "x.on.aws", "a.ecs.us-east-1.on.aws.evil.com", "a.ecs.us-east-1.on.aws/path", "http://a.ecs.us-east-1.on.aws"]) expect(() => serviceOrigin(described({ ingressPaths: [{ accessType: "PUBLIC", endpoint: bad }] })), bad).toThrow();
-    expect(() => serviceOrigin(described({ ingressPaths: [{ accessType: "PRIVATE", endpoint: "a.ecs.us-east-1.on.aws" }] }))).toThrow("no_public_endpoint");
+    expect(serviceOrigin(described())).toBe("https://aireport-staging-ab12.ecs.us-east-2.on.aws");
+    expect(serviceOrigin(described({ ingressPaths: [{ accessType: "PUBLIC", endpoint: "https://aireport-staging-ab12.ecs.us-east-2.on.aws/" }] }))).toBe("https://aireport-staging-ab12.ecs.us-east-2.on.aws");
+    for (const bad of ["evil.example.com", "x.on.aws", "a.ecs.us-east-2.on.aws.evil.com", "a.ecs.us-east-2.on.aws/path", "http://a.ecs.us-east-2.on.aws"]) expect(() => serviceOrigin(described({ ingressPaths: [{ accessType: "PUBLIC", endpoint: bad }] })), bad).toThrow();
+    expect(() => serviceOrigin(described({ ingressPaths: [{ accessType: "PRIVATE", endpoint: "a.ecs.us-east-2.on.aws" }] }))).toThrow("no_public_endpoint");
   });
   it("knows when the service is ACTIVE", () => {
     expect(serviceIsActive(described())).toBe(true);

@@ -227,6 +227,15 @@ describe("what the workflows depend on", () => {
     expect([...used].sort()).toEqual(["AWS_DEPLOY_ROLE_ARN", "AWS_REGION", "ECR_REPOSITORY", "ECS_SERVICE_ARN"]);
     for (const name of used) expect(guide, name).toContain(`\`${name}\``);
   });
+  it("names no AWS region: the region is the GitHub variable AWS_REGION (Ohio, us-east-2, set by the setup guide), so moving it is a variable change", () => {
+    for (const [name, text] of [["deploy-staging", deploy], ["rollback-staging", rollback], ["smoke-staging", action]] as const) {
+      expect(text, name).not.toMatch(/\b(?:us|eu|ap|ca|sa|me|af|il|mx)-[a-z]+-\d\b/);
+    }
+    for (const file of ["deploy-lib.mjs", "deploy-gate.mjs", "deploy-tools.mjs"]) {
+      const code = read(`scripts/ci/${file}`).split("\n").filter((l) => !/^\s*(\/\/|\/\*|\*)/.test(l)).join("\n");
+      expect(code, file).not.toMatch(/\b(?:us|eu|ap|ca|sa|me|af|il|mx)-[a-z]+-\d\b/);
+    }
+  });
   it("only calls scripts that exist, and the three new scripts read no environment variable", () => {
     for (const script of new Set([...(deploy + rollback + action).matchAll(/scripts\/ci\/([a-z-]+\.mjs)/g)].map((m) => m[1]))) expect(fs.existsSync(path.join(root, "scripts/ci", script)), script).toBe(true);
     for (const file of ["deploy-lib.mjs", "deploy-gate.mjs", "deploy-tools.mjs"]) {

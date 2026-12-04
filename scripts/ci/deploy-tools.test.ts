@@ -3,9 +3,9 @@ import { run } from "./deploy-tools.mjs";
 
 const SHA = "0123456789abcdef0123456789abcdef01234567";
 const DIGEST = `sha256:${"c".repeat(64)}`;
-const REGISTRY = "123456789012.dkr.ecr.us-east-1.amazonaws.com";
+const REGISTRY = "123456789012.dkr.ecr.us-east-2.amazonaws.com";
 const REF = `${REGISTRY}/aireport-staging@${DIGEST}`;
-const described = (image = REF) => JSON.stringify({ service: { status: { statusCode: "ACTIVE" }, activeConfigurations: [{ primaryContainer: { image, containerPort: 3000, secrets: [{ name: "A", valueFrom: "arn" }] }, ingressPaths: [{ accessType: "PUBLIC", endpoint: "x1.ecs.us-east-1.on.aws" }] }] } });
+const described = (image = REF) => JSON.stringify({ service: { status: { statusCode: "ACTIVE" }, activeConfigurations: [{ primaryContainer: { image, containerPort: 3000, secrets: [{ name: "A", valueFrom: "arn" }] }, ingressPaths: [{ accessType: "PUBLIC", endpoint: "x1.ecs.us-east-2.on.aws" }] }] } });
 
 describe("deploy-tools", () => {
   it("prints one validated value per command", () => {
@@ -13,7 +13,7 @@ describe("deploy-tools", () => {
     expect(run(["digest-ok", DIGEST])).toEqual({ code: 0, out: DIGEST });
     expect(run(["image-ref", REGISTRY, "aireport-staging", DIGEST])).toEqual({ code: 0, out: REF });
     expect(run(["current-image"], described())).toEqual({ code: 0, out: REF });
-    expect(run(["origin"], described())).toEqual({ code: 0, out: "https://x1.ecs.us-east-1.on.aws" });
+    expect(run(["origin"], described())).toEqual({ code: 0, out: "https://x1.ecs.us-east-2.on.aws" });
     expect(run(["active"], described()).code).toBe(0);
     const next = `${REGISTRY}/aireport-staging@sha256:${"d".repeat(64)}`;
     const container = JSON.parse(run(["container", next], described()).out!);
