@@ -1,0 +1,447 @@
+# Manual deploy to AWS staging (decision 22): synthetic data only, never an automatic deploy of `main`.
+#
+#   mode = push_only  Build the image as amd64 in CI, audit it, smoke-test the container, push it to ECR by commit tag,
+#                     wait for the ECR scan. THE SERVICE IS NOT TOUCHED. This is how the very first image gets into ECR
+#                     (the service cannot be created without one) and how an image is staged before a deploy.
+#   mode = deploy     The same, then point the service at that image (by digest), wait, run the read-only smoke test
+#                     against the public address, and roll back to the previous image if it fails.
+#
+# Run from `main` only (Actions, deploy-staging, Run workflow, branch main). The `staging` GitHub environment accepts only
+# `main` and has a required reviewer, and the AWS role trusts only `repo:samtejeda/ai-report-generator:environment:staging`.
+#
+# Who holds what:
+#   gate      GitHub's read-only token. Decides from the check results; no AWS, no secret.
+#   build     The CI Neon secrets (steps only), no AWS credential. Runs `npm ci`, the build, the audit and the smoke test.
+#   release   The AWS credential (OIDC, 1 hour, no long-lived key). Runs NO `npm`: only docker, the AWS CLI and
+#             scripts/ci/deploy-tools.mjs (plain Node, no dependency). Needs the environment's approval.
+#   verify    No credential and no secret: `npm ci` and the read-only smoke test of the public address.
+#   rollback  The AWS credential again, only when the update went through and verify did not pass.
+# Code that installs packages never holds the AWS credential, and code that holds it never installs packages.
+#
+# The Actions log is public: fixed messages only, and every value that reaches a log line or an output is validated by
+# scripts/ci/deploy-lib.mjs first. No database credential of any kind is in AWS or in GitHub's staging environment.
+name: deploy-staging
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "push_only: build, audit, smoke, push to ECR, scan; the service is NOT touched. deploy: also update the service, check it, roll back on failure."
+        type: choice
+        required: true
+        default: push_only
+        options:
+          - push_only
+          - deploy
+      migrations_done:
+        description: "deploy only: I ran `npm run db:migrate` on the STAGING database for this commit (docs/RUNBOOK.md, docs/AWS-STAGING-SETUP.md step 5.3)."
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+# One deploy at a time, and a running deploy is never cancelled by another (a half-finished update must finish or roll back).
+concurrency:
+  group: deploy-staging
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    name: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      checks: read
+      pull-requests: read
+    outputs:
+      sha: ${{ steps.decide.outputs.sha }}
+      tag: ${{ steps.decide.outputs.tag }}
+    steps:
+      - name: A deploy needs the migrations confirmation
+        if: ${{ inputs.mode == 'deploy' && !inputs.migrations_done }}
+        run: |
+          echo "::error::mode deploy needs the migrations_done box ticked: run npm run db:migrate on the staging database first (docs/RUNBOOK.md)."
+          exit 1
+
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      # Refuses unless this run is on `main` and `checks`, `dependency-review` and `integration` are green for the commit's
+      # merged pull request (and `checks` on the commit itself). The token goes in on stdin, never on the command line.
+      - name: Are the required checks green for this commit?
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: printf '%s' "$GH_TOKEN" | node scripts/ci/deploy-gate.mjs --repo "$GITHUB_REPOSITORY" --sha "$GITHUB_SHA" --ref "$GITHUB_REF" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: build
+    needs: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      # Read by `neon-branch.mjs`: this job's database branch is `ci-run-<run id>-<attempt>-deploy`.
+      NEON_BRANCH_SUFFIX: deploy
+    outputs:
+      image_id: ${{ steps.identify.outputs.image_id }}
+    steps:
+      - name: Require the CI database settings
+        env:
+          NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
+          NEON_PROJECT_ID: ${{ secrets.NEON_PROJECT_ID }}
+        run: |
+          missing=""
+          [ -n "$NEON_API_KEY" ] || missing="$missing secret NEON_API_KEY;"
+          [ -n "$NEON_PROJECT_ID" ] || missing="$missing secret NEON_PROJECT_ID;"
+          if [ -n "$missing" ]; then
+            echo "::error::The deploy build cannot run, not set:$missing see docs/RUNBOOK.md (CI integration tests)."
+            exit 1
+          fi
+
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Lockfile sources and install-script allowlist (before install)
+        run: |
+          node scripts/ci/check-lockfile-registry.mjs
+          node scripts/ci/check-install-scripts.mjs lockfile
+
+      # The smoke script runs on the runner (database driver, password hash); the app runs in the container.
+      - name: Install
+        run: npm ci
+
+      - name: Plant a decoy secret in the build context
+        run: |
+          decoy="decoy-$(openssl rand -hex 16)"
+          echo "::add-mask::$decoy"
+          echo "IMAGE_DECOY=$decoy" >> "$GITHUB_ENV"
+          printf 'DATABASE_URL=%s\n' "$decoy" > .env.local
+          printf 'TEST_DATABASE_URL=%s\n' "$decoy" > .env.test.local
+
+      # amd64 on purpose: what Fargate runs here (the service is created X86_64). No build argument, no secret, no variable.
+      - name: Build the image (linux/amd64)
+        run: docker build --platform linux/amd64 --tag aireport:deploy .
+
+      - name: Remove the decoy files
+        if: ${{ always() }}
+        run: rm -f .env.local .env.test.local
+
+      - name: The image is amd64
+        run: |
+          arch="$(docker image inspect --format '{{.Os}}/{{.Architecture}}' aireport:deploy)"
+          echo "image platform: $arch"
+          [ "$arch" = "linux/amd64" ]
+
+      - name: Audit the image
+        run: node scripts/ci/image-audit.mjs aireport:deploy --sentinel "$IMAGE_DECOY"
+
+      - name: Create this run's deploy database branch
+        env:
+          NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
+          NEON_PROJECT_ID: ${{ secrets.NEON_PROJECT_ID }}
+        run: node scripts/ci/neon-branch.mjs create
+
+      - name: Wait for the new database to accept connections
+        run: node scripts/ci/neon-branch.mjs wait
+
+      - name: Reset the CI database
+        run: node scripts/ci/reset-ci-database.mjs reset
+
+      - name: Apply migrations to the CI database
+        env:
+          DATABASE_URL_UNPOOLED: ${{ env.CI_DATABASE_URL }}
+        run: npm run db:migrate
+
+      - name: Verify the database holds exactly this branch's migrations
+        run: node scripts/ci/reset-ci-database.mjs verify
+
+      - name: Generate the throwaway role password
+        run: |
+          pw="$(openssl rand -hex 24)"
+          echo "::add-mask::$pw"
+          echo "TEST_APP_ROLE_PASSWORD=$pw" >> "$GITHUB_ENV"
+
+      - name: Smoke test of the container (the 37 checks and the static-asset check)
+        env:
+          TEST_DATABASE_URL: ${{ env.CI_DATABASE_URL }}
+        run: npm run smoke -- --image aireport:deploy
+
+      - name: Delete this run's deploy database branch
+        if: ${{ always() }}
+        env:
+          NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
+          NEON_PROJECT_ID: ${{ secrets.NEON_PROJECT_ID }}
+        run: node scripts/ci/neon-branch.mjs delete
+
+      # The image that passed the audit and the smoke test is the one that gets pushed: its id is checked again in `release`.
+      - name: Save the tested image
+        id: identify
+        run: |
+          echo "image_id=$(docker image inspect --format '{{.Id}}' aireport:deploy)" >> "$GITHUB_OUTPUT"
+          docker save aireport:deploy | gzip > aireport-image.tar.gz
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: aireport-image
+          path: aireport-image.tar.gz
+          retention-days: 1
+          if-no-files-found: error
+
+  release:
+    name: release
+    needs: [gate, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    # The required reviewer approves here. Everything before this job (gate, build, audit, smoke) ran without AWS.
+    environment: staging
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
+      SERVICE_ARN: ${{ vars.ECS_SERVICE_ARN }}
+    # Job outputs carry digests, never an image reference: a reference holds the AWS account id, which is masked in the
+    # log, and GitHub drops a job output that contains a masked value.
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+      previous_digest: ${{ steps.service.outputs.previous_digest }}
+      origin: ${{ steps.service.outputs.origin }}
+      updated: ${{ steps.update.outputs.updated }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: aireport-image
+
+      - name: Load the image and check it is the tested one
+        env:
+          TESTED_ID: ${{ needs.build.outputs.image_id }}
+        run: |
+          gunzip -c aireport-image.tar.gz | docker load
+          loaded="$(docker image inspect --format '{{.Id}}' aireport:deploy)"
+          [ "$loaded" = "$TESTED_ID" ] || { echo "::error::The loaded image is not the one that was tested."; exit 1; }
+
+      # No long-lived key: GitHub's OIDC token for the `staging` environment is exchanged for one hour of the deploy role.
+      # Pinned to a commit (aws-actions/configure-aws-credentials v6.3.2). Session tagging is off: the trust policy
+      # (docs/AWS-STAGING-SETUP.md 3.3) allows sts:AssumeRoleWithWebIdentity only, not sts:TagSession.
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: deploy-staging-${{ github.run_id }}
+          role-duration-seconds: 3600
+          role-skip-session-tagging: true
+          mask-aws-account-id: true
+
+      - name: Tag and push the image (an existing tag is reused, never overwritten)
+        id: push
+        env:
+          TAG: ${{ needs.gate.outputs.tag }}
+        run: |
+          account="$(aws sts get-caller-identity --query Account --output text)"
+          echo "::add-mask::$account"
+          registry="${account}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
+          if aws ecr describe-images --repository-name "$ECR_REPOSITORY" --image-ids "imageTag=$TAG" > /dev/null 2>&1; then
+            echo "The image for this commit is already in ECR (tags are immutable); using it, not pushing."
+            echo "pushed=false" >> "$GITHUB_OUTPUT"
+          else
+            docker tag aireport:deploy "$registry/$ECR_REPOSITORY:$TAG"
+            docker push "$registry/$ECR_REPOSITORY:$TAG"
+            echo "pushed=true" >> "$GITHUB_OUTPUT"
+          fi
+          digest="$(aws ecr describe-images --repository-name "$ECR_REPOSITORY" --image-ids "imageTag=$TAG" --query 'imageDetails[0].imageDigest' --output text)"
+          node scripts/ci/deploy-tools.mjs digest-ok "$digest" > /dev/null
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          # Environment variables of this job only (masked in the log), not outputs.
+          echo "REGISTRY=$registry" >> "$GITHUB_ENV"
+          echo "IMAGE_REF=$(node scripts/ci/deploy-tools.mjs image-ref "$registry" "$ECR_REPOSITORY" "$digest")" >> "$GITHUB_ENV"
+
+      # ECR's basic scan runs on push. Wait up to 5 minutes for it, print the counts, fail on a CRITICAL finding (the image
+      # then stays in ECR but is never deployed).
+      - name: Wait for the ECR scan
+        id: scan
+        env:
+          TAG: ${{ needs.gate.outputs.tag }}
+          MODE: ${{ inputs.mode }}
+          PUSHED: ${{ steps.push.outputs.pushed }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          status=""
+          for _ in $(seq 1 30); do
+            status="$(aws ecr describe-image-scan-findings --repository-name "$ECR_REPOSITORY" --image-id "imageTag=$TAG" --query 'imageScanStatus.status' --output text 2>/dev/null || true)"
+            [ "$status" = "COMPLETE" ] && break
+            [ "$status" = "FAILED" ] && break
+            sleep 10
+          done
+          counts="not_available"; rc=0
+          if [ "$status" = "COMPLETE" ]; then
+            set +e
+            counts="$(aws ecr describe-image-scan-findings --repository-name "$ECR_REPOSITORY" --image-id "imageTag=$TAG" --query 'imageScanFindings' --output json | node scripts/ci/deploy-tools.mjs scan-counts)"
+            rc=$?
+            set -e
+          else
+            rc=1
+          fi
+          {
+            echo "### deploy-staging"
+            echo "- mode: $MODE"
+            echo "- image tag: $TAG"
+            echo "- image digest: $DIGEST"
+            echo "- pushed by this run: $PUSHED"
+            echo "- scan: ${status:-NOT_STARTED}; $counts"
+            if [ "$MODE" = "push_only" ]; then echo "- service: not touched"; fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "scan: ${status:-NOT_STARTED}; $counts"
+          [ "$rc" -eq 0 ] || { echo "::error::The scan did not complete, or found a CRITICAL vulnerability. The image stays in ECR and is not deployed."; exit 1; }
+
+      # ---- deploy mode only from here -------------------------------------------------------------------------------
+      - name: Read the running service (previous image, public address)
+        id: service
+        if: ${{ inputs.mode == 'deploy' }}
+        run: |
+          case "$SERVICE_ARN" in arn:aws:ecs:*:*:service/*) ;; *) echo "::error::ECS_SERVICE_ARN is not set or not a service ARN."; exit 1 ;; esac
+          aws ecs describe-express-gateway-service --service-arn "$SERVICE_ARN" > described.json
+          previous="$(node scripts/ci/deploy-tools.mjs current-image < described.json)" || { echo "::error::The running image is not a digest-pinned ECR image; fix that by hand first."; exit 1; }
+          origin="$(node scripts/ci/deploy-tools.mjs origin < described.json)" || { echo "::error::The service has no Express public address."; exit 1; }
+          echo "PREVIOUS_REF=$previous" >> "$GITHUB_ENV"
+          echo "previous_digest=${previous##*@}" >> "$GITHUB_OUTPUT"
+          echo "origin=$origin" >> "$GITHUB_OUTPUT"
+          echo "- previous image digest (for rollback-staging): ${previous##*@}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Point the service at the new image
+        id: update
+        if: ${{ inputs.mode == 'deploy' && steps.service.outputs.previous_digest != steps.push.outputs.digest }}
+        run: |
+          node scripts/ci/deploy-tools.mjs container "$IMAGE_REF" < described.json > container.json
+          aws ecs update-express-gateway-service --service-arn "$SERVICE_ARN" --primary-container file://container.json > /dev/null
+          # The update is submitted: from here a failure of any later step rolls back.
+          echo "updated=true" >> "$GITHUB_OUTPUT"
+
+      - name: Wait for the service to run the new image (up to 15 minutes)
+        if: ${{ inputs.mode == 'deploy' && steps.update.outputs.updated == 'true' }}
+        run: |
+          for _ in $(seq 1 90); do
+            aws ecs describe-express-gateway-service --service-arn "$SERVICE_ARN" > now.json
+            if node scripts/ci/deploy-tools.mjs active < now.json && [ "$(node scripts/ci/deploy-tools.mjs current-image < now.json || true)" = "$IMAGE_REF" ]; then
+              echo "The service runs the new image."
+              echo "- service: updated to digest ${IMAGE_REF##*@}" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::The service did not report the new image within 15 minutes."
+          exit 1
+
+      - name: Nothing to update
+        if: ${{ inputs.mode == 'deploy' && steps.service.outputs.previous_digest == steps.push.outputs.digest }}
+        run: |
+          echo "- service: already runs this image, not updated" >> "$GITHUB_STEP_SUMMARY"
+
+  verify:
+    name: verify
+    needs: release
+    if: ${{ inputs.mode == 'deploy' && needs.release.result == 'success' && needs.release.outputs.origin != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/smoke-staging
+        with:
+          url: ${{ needs.release.outputs.origin }}
+
+  # Runs when the update was submitted and the check did not pass (the check failed, the wait timed out, or the release
+  # job itself failed after the update). Puts the previous image back and checks that.
+  rollback:
+    name: rollback
+    needs: [release, verify]
+    if: ${{ always() && inputs.mode == 'deploy' && needs.release.outputs.updated == 'true' && needs.verify.result != 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: staging
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      SERVICE_ARN: ${{ vars.ECS_SERVICE_ARN }}
+      ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
+      PREVIOUS_DIGEST: ${{ needs.release.outputs.previous_digest }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: rollback-staging-${{ github.run_id }}
+          role-duration-seconds: 3600
+          role-skip-session-tagging: true
+          mask-aws-account-id: true
+      - name: Put the previous image back
+        run: |
+          account="$(aws sts get-caller-identity --query Account --output text)"
+          echo "::add-mask::$account"
+          PREVIOUS="$(node scripts/ci/deploy-tools.mjs image-ref "${account}.dkr.ecr.${AWS_REGION}.amazonaws.com" "$ECR_REPOSITORY" "$PREVIOUS_DIGEST")" || { echo "::error::The previous image digest is not usable; roll back by hand (docs/RUNBOOK.md)."; exit 1; }
+          aws ecs describe-express-gateway-service --service-arn "$SERVICE_ARN" > described.json
+          node scripts/ci/deploy-tools.mjs container "$PREVIOUS" < described.json > container.json || { echo "::error::The previous image reference is not usable; roll back by hand (docs/RUNBOOK.md)."; exit 1; }
+          aws ecs update-express-gateway-service --service-arn "$SERVICE_ARN" --primary-container file://container.json > /dev/null
+          for _ in $(seq 1 90); do
+            aws ecs describe-express-gateway-service --service-arn "$SERVICE_ARN" > now.json
+            if node scripts/ci/deploy-tools.mjs active < now.json && [ "$(node scripts/ci/deploy-tools.mjs current-image < now.json || true)" = "$PREVIOUS" ]; then
+              echo "ROLLED BACK to the previous image."
+              echo "- ROLLED BACK to digest $PREVIOUS_DIGEST" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::The service did not report the previous image within 15 minutes."
+          exit 1
+
+  verify-rollback:
+    name: verify-rollback
+    needs: [release, rollback]
+    if: ${{ needs.rollback.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/smoke-staging
+        with:
+          url: ${{ needs.release.outputs.origin }}
