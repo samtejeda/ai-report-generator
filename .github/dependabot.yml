@@ -6,7 +6,9 @@ updates:
       interval: weekly
     open-pull-requests-limit: 5
   - package-ecosystem: github-actions
-    directory: /
+    directories:
+      - /
+      - /.github/actions/smoke-staging
     schedule:
       interval: weekly
   # The pinned base image in the Dockerfile (a digest): a new one arrives as a pull request to read like any dependency.

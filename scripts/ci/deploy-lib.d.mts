@@ -1,0 +1,15 @@
+export type CheckRun = { name: string; status?: string; conclusion?: string | null; id?: number; started_at?: string | null; completed_at?: string | null };
+export type Container = { image: string; containerPort?: number; [key: string]: unknown };
+export const REQUIRED_CHECKS: string[];
+export function imageTagFor(sha: string): string;
+export function isDigest(value: unknown): boolean;
+export function isImageRef(value: unknown): boolean;
+export function imageRef(parts: { registry: string; repository: string; digest: string }): string;
+export function latestPerName(runs: unknown): Map<string, CheckRun>;
+export function evaluateGate(runs: { onCommit: object[]; onPullRequest: object[] | null }): { ok: boolean; lines: string[] };
+export function scanCounts(findings: unknown): { critical: number; high: number; medium: number; low: number; other: number };
+export function scanBlocks(counts: { critical: number }): boolean;
+export function currentContainer(described: unknown): Container;
+export function withImage(container: Container, newImage: string): Container;
+export function serviceOrigin(described: unknown): string;
+export function serviceIsActive(described: unknown): boolean;
