@@ -19,7 +19,7 @@
     "model:forward": "node scripts/dev/ollama-host-proxy.mjs"
   },
   "dependencies": {
-    "@ai-sdk/openai-compatible": "^3.0.96",
+    "@ai-sdk/openai-compatible": "^3.0.99",
     "@base-ui/react": "^1.9.0",
     "@neondatabase/serverless": "^1.2.2",
     "ai": "^7.0.185",
