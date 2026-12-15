@@ -7,7 +7,8 @@
 #                     against the public address, and roll back to the previous image if it fails.
 #
 # Run from `main` only (Actions, deploy-staging, Run workflow, branch main). The `staging` GitHub environment accepts only
-# `main` and has a required reviewer, and the AWS role trusts only `repo:samtejeda/ai-report-generator:environment:staging`.
+# `main` and has a required reviewer, and the AWS role trusts only this repository's ID-based subject
+# for the `staging` environment (`repo:<owner>@<owner id>/<repo>@<repo id>:environment:staging`, docs/AWS-STAGING-SETUP.md 3.3).
 #
 # Who holds what:
 #   gate      GitHub's read-only token. Decides from the check results; no AWS, no secret.
