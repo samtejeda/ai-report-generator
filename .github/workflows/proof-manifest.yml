@@ -1,0 +1,42 @@
+name: proof-manifest
+# THROWAWAY (never merge): shows what `docker push` would send, with and without attestations.
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [old, noattest]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Docker and image store
+        run: |
+          docker version --format 'client {{.Client.Version}} server {{.Server.Version}}'
+          docker info --format 'driver={{.Driver}} status={{json .DriverStatus}}'
+      - name: Build
+        run: |
+          if [ "${{ matrix.variant }}" = old ]; then docker build --platform linux/amd64 --tag aireport:p .
+          else docker build --platform linux/amd64 --provenance=false --sbom=false --tag aireport:p .; fi
+      - name: Descriptor after build
+        run: docker image inspect --format 'descriptor={{json .Descriptor}}' aireport:p
+      - name: Save and load
+        run: |
+          docker save aireport:p | gzip > i.tar.gz
+          docker rmi aireport:p
+          gunzip -c i.tar.gz | docker load
+      - name: Descriptor after load
+        run: docker image inspect --format 'descriptor={{json .Descriptor}}' aireport:p
+      - name: Push to a local throwaway registry and read the media type
+        run: |
+          docker run -d --name reg -p 127.0.0.1:5000:5000 registry:3 >/dev/null
+          for _ in $(seq 1 20); do curl -fs http://127.0.0.1:5000/v2/ >/dev/null && break; sleep 1; done
+          docker tag aireport:p 127.0.0.1:5000/aireport:p
+          docker push 127.0.0.1:5000/aireport:p >/dev/null
+          curl -s -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.docker.distribution.manifest.list.v2+json' http://127.0.0.1:5000/v2/aireport/manifests/p -D - -o m.json | grep -i '^content-type'
+          node -e 'const m=JSON.parse(require("fs").readFileSync("m.json","utf8")); console.log("mediaType=",m.mediaType,"| has manifests:",Array.isArray(m.manifests)?m.manifests.map(x=>x.mediaType+" "+JSON.stringify(x.platform)).join(" ; "):"no")'
