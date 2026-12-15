@@ -13,3 +13,5 @@ export function currentContainer(described: unknown): Container;
 export function withImage(container: Container, newImage: string): Container;
 export function serviceOrigin(described: unknown): string;
 export function serviceIsActive(described: unknown): boolean;
+export function manifestKind(mediaType: unknown): "manifest" | "index" | "unknown";
+export function awsErrorCode(message: unknown): string;

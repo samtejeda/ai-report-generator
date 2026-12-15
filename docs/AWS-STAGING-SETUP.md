@@ -387,6 +387,8 @@ The Express service needs an image to exist before it can be created, and the de
 aws ecr describe-images --repository-name aireport-staging --query 'sort_by(imageDetails,&imagePushedAt)[-1].[imageTags[0],imageDigest]' --output text
 ```
 
+**The image must be a single plain manifest.** ECR's basic scan cannot scan an image *index* (what Docker pushes when attestations are on, as they are by default on the GitHub runner). The workflow builds with `--provenance=false --sbom=false` and **stops before the push** if the image is not one plain manifest (`image manifest type: manifest` in the log). If you ever see `scan: UNAVAILABLE (AWS error: ScanNotFoundException)` the image was probably an index; the tag then holds it for good (ECR tags are immutable), so merge a newer commit to `main` and run again, or delete that one image in CloudShell (`aws ecr batch-delete-image --repository-name aireport-staging --image-ids imageTag=<tag>`). Details: `docs/RUNBOOK.md`, "Deploy to AWS staging".
+
 Keep the **tag** (`sha-...`) for step 8.2. A scan with `CRITICAL` findings makes the run fail **after** the push (the image stays in ECR, nothing is deployed); do not create the service with it, and send platform-ops the counts (not the package details, which are public anyway).
 
 ---
@@ -543,7 +545,7 @@ I ran **none** of the AWS, Neon or GitHub steps; there is no AWS account access 
 10. **Load balancer idle timeout.** AWS says Express load balancer settings cannot be changed; the default idle timeout is 60 seconds and the real-mode generation route can run up to 300 seconds (`lib/reports/generation-limits.ts`). Staging has no model attached, so it does not matter yet; it may force a standard ECS service later (decision 22 already says so).
 11. **The image on Fargate itself** and its **memory under real use** (CI ran it at 1 GB in Docker, not on Fargate). The image is the one CI builds for amd64; I never ran an arm64 build.
 12. **Cost.** Every figure is the estimate in `docs/COSTS.md`; nothing has been billed yet.
-13. **The ECR scan-on-push result** for our image (the push-only run in step 7 waits for it and prints the counts; that is the first look).
+13. **The ECR scan-on-push result** for our image. The first push-only run (2026-12-14) failed here because the pushed artifact was an image index; the fix (single plain manifest) is proven on a runner against a local registry, not yet against ECR. The next push-only run in step 7 is the first real look at the counts.
 
 ## Sources (read 2026-12-03)
 

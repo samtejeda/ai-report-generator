@@ -76,7 +76,7 @@ describe("deploy-staging.yml: who holds the AWS credential", () => {
     for (const name of [...withCredential, "gate", "verify", "verify-rollback"]) expect(job(deploy, name), name).not.toMatch(/secrets\.(?!GITHUB_TOKEN)/);
     expect(job(deploy, "build").match(/secrets\.NEON_API_KEY/g)).toHaveLength(3);
     const build = job(deploy, "build");
-    for (const needle of ["Install", "Build the image (linux/amd64)", "Audit the image", "Smoke test of the container"]) {
+    for (const needle of ["Install", "Build the image (linux/amd64, one plain manifest)", "Audit the image", "Smoke test of the container"]) {
       const step = build.split(/^      - /m).find((x) => x.startsWith(`name: ${needle}`));
       expect(step, needle).toBeDefined();
       expect(step!).not.toContain("NEON_API_KEY");
@@ -107,14 +107,15 @@ describe("deploy-staging.yml: the gate and the build", () => {
   });
   it("builds amd64 from the gated commit, with no build argument or secret, audits it, and smoke-tests the container before saving it", () => {
     const build = job(deploy, "build");
-    expect(build).toContain("docker build --platform linux/amd64 --tag aireport:deploy .");
+    expect(build).toContain("docker build --platform linux/amd64 --provenance=false --sbom=false --tag aireport:deploy .");
     expect(build).not.toMatch(/--build-arg|--secret|--cache-from|--cache-to|--no-cache/);
     expect(build).toContain("ref: ${{ needs.gate.outputs.sha }}");
     const at = (needle: string) => build.indexOf(needle);
     expect(at("Plant a decoy secret")).toBeLessThan(at("Build the image"));
     expect(at("Build the image")).toBeLessThan(at("Remove the decoy files"));
     expect(build).toMatch(/Remove the decoy files\n        if: \$\{\{ always\(\) \}\}/);
-    expect(at("The image is amd64")).toBeLessThan(at("Audit the image"));
+    expect(at("The image is amd64")).toBeLessThan(at("The image is one plain manifest, not an index"));
+    expect(at("The image is one plain manifest, not an index")).toBeLessThan(at("Audit the image"));
     expect(at("Audit the image")).toBeLessThan(at("Create this run's deploy database branch"));
     expect(at("Smoke test of the container")).toBeLessThan(at("Save the tested image"));
     expect(build).toContain('--sentinel "$IMAGE_DECOY"');
@@ -139,6 +140,36 @@ describe("deploy-staging.yml: release (push, scan, deploy)", () => {
     expect(release).toContain('docker tag aireport:deploy "$registry/$ECR_REPOSITORY:$TAG"');
     expect(release).not.toMatch(/:latest|--force|ecr put-image/);
     expect(release).toContain("aws ecr describe-images --repository-name \"$ECR_REPOSITORY\" --image-ids \"imageTag=$TAG\" > /dev/null 2>&1");
+  });
+  it("pushes one plain manifest, never an image index: attestations are off, and the media type is read before anything is pushed", () => {
+    // ECR's basic scan refuses an index ("cannot be scanned"), and a tag is immutable, so the type is proven before the push.
+    const build = job(deploy, "build");
+    expect(build).toMatch(/docker build [^\n]*--provenance=false[^\n]*--sbom=false/);
+    const buildStep = build.slice(build.indexOf("The image is one plain manifest, not an index"), build.indexOf("Audit the image"));
+    expect(buildStep).toContain("docker image inspect --format '{{if .Descriptor}}{{.Descriptor.mediaType}}{{end}}' aireport:deploy | node scripts/ci/deploy-tools.mjs manifest-kind");
+    expect(buildStep).toContain('[ "$kind" = "manifest" ]'); // an index AND an unreadable type both stop the build
+    expect(buildStep).toContain("exit 1");
+    // the same proof on the image `release` loaded, before it logs in to AWS and long before `docker push`
+    const loadStep = release.slice(release.indexOf("Load the image and check it is the tested one"), release.indexOf("configure-aws-credentials"));
+    expect(loadStep).toContain("docker image inspect --format '{{if .Descriptor}}{{.Descriptor.mediaType}}{{end}}' aireport:deploy | node scripts/ci/deploy-tools.mjs manifest-kind");
+    expect(loadStep).toContain('[ "$kind" = "manifest" ]');
+    // what is stored under the tag (just pushed, or there from an earlier run) is checked too, and an index fails the job
+    expect(release).toContain("--query 'imageDetails[0].imageManifestMediaType' --output text | node scripts/ci/deploy-tools.mjs manifest-kind");
+    expect(release).toContain('[ "$stored" != "index" ]');
+    expect(release.indexOf('[ "$stored" != "index" ]')).toBeLessThan(release.indexOf("Wait for the ECR scan"));
+    expect(release.indexOf("docker push")).toBeLessThan(release.indexOf('[ "$stored" != "index" ]'));
+  });
+  it("the scan wait shows the AWS error code (and only the code) when it gets no status, instead of hiding the error", () => {
+    const wait = release.slice(release.indexOf("Wait for the ECR scan"), release.indexOf("Read the running service"));
+    expect(wait).not.toMatch(/2>\s*\/dev\/null/);
+    expect(wait).not.toMatch(/\|\|\s*true/);
+    expect(wait).toContain('2> "$RUNNER_TEMP/scan-error.txt"');
+    expect(wait).toContain('node scripts/ci/deploy-tools.mjs aws-error-code < "$RUNNER_TEMP/scan-error.txt"');
+    expect(wait).toContain('status="UNAVAILABLE (AWS error: ${code:-none})"');
+    expect(wait).not.toContain("NOT_STARTED");
+    // the error text itself goes nowhere: no `cat`, no echo of the file, no second redirect of it
+    expect(wait).not.toMatch(/cat\s+"?\$RUNNER_TEMP|echo[^\n]*scan-error/);
+    expect(wait).toContain('rm -f "$RUNNER_TEMP/scan-error.txt"');
   });
   it("waits for the scan, prints only counts, and fails the job on CRITICAL or a missing scan, before any service call", () => {
     expect(release).toContain("scripts/ci/deploy-tools.mjs scan-counts");

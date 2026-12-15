@@ -96,6 +96,33 @@ export function scanCounts(findings) {
 /** A critical finding stops a deploy (the image stays in ECR); nothing else does. */
 export const scanBlocks = (counts) => counts.critical > 0;
 
+const SINGLE_MANIFEST_TYPES = ["application/vnd.docker.distribution.manifest.v2+json", "application/vnd.oci.image.manifest.v1+json"];
+const INDEX_TYPES = ["application/vnd.oci.image.index.v1+json", "application/vnd.docker.distribution.manifest.list.v2+json"];
+
+/**
+ * What a registry would hold for an image, from its manifest media type. ECR basic scanning accepts a single-platform
+ * manifest only; an image index (what a build with provenance or SBOM attestations pushes) "cannot be scanned".
+ * @param {unknown} mediaType text from `docker image inspect` (.Descriptor.mediaType) or from ECR (imageManifestMediaType)
+ * @returns {"manifest" | "index" | "unknown"} anything else, including empty text or "None", is "unknown"
+ */
+export function manifestKind(mediaType) {
+  const type = String(mediaType ?? "").trim();
+  if (SINGLE_MANIFEST_TYPES.includes(type)) return "manifest";
+  if (INDEX_TYPES.includes(type)) return "index";
+  return "unknown";
+}
+
+/**
+ * The error code from an AWS CLI failure message ("An error occurred (ScanNotFoundException) when calling the ..."),
+ * and nothing else from it: the rest of the message can hold an account id or an ARN.
+ * @param {unknown} message the CLI's standard error text
+ * @returns {string} the code (letters and digits, at most 64), or "unknown"
+ */
+export function awsErrorCode(message) {
+  const match = /An error occurred \(([A-Za-z0-9]{1,64})\) when calling/.exec(String(message ?? ""));
+  return match ? match[1] : "unknown";
+}
+
 /**
  * The service's current container configuration, from `describe-express-gateway-service`.
  * @param {any} described parsed output

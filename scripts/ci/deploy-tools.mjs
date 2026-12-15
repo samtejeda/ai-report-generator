@@ -9,9 +9,11 @@
 //   node scripts/ci/deploy-tools.mjs current-image     (stdin: describe-express-gateway-service) -> the running image ref (digest-pinned ECR form only, else exit 1)
 //   node scripts/ci/deploy-tools.mjs container <new image ref> (stdin: describe...)         -> the container JSON for update, only the image replaced
 //   node scripts/ci/deploy-tools.mjs origin            (stdin: describe...)                  -> https://<express address>
+//   node scripts/ci/deploy-tools.mjs manifest-kind    (stdin: a manifest media type)         -> manifest | index | unknown (always exit 0; the workflow decides)
+//   node scripts/ci/deploy-tools.mjs aws-error-code   (stdin: the AWS CLI's error text)      -> only the error code, or `unknown`
 //   node scripts/ci/deploy-tools.mjs active            (stdin: describe...)                  -> exit 0 when the service is ACTIVE, else 1
 import { pathToFileURL } from "node:url";
-import { currentContainer, imageRef, imageTagFor, isDigest, isImageRef, scanBlocks, scanCounts, serviceIsActive, serviceOrigin, withImage } from "./deploy-lib.mjs";
+import { awsErrorCode, currentContainer, imageRef, imageTagFor, isDigest, isImageRef, manifestKind, scanBlocks, scanCounts, serviceIsActive, serviceOrigin, withImage } from "./deploy-lib.mjs";
 
 /**
  * @param {string[]} argv
@@ -43,6 +45,10 @@ export function run(argv, stdin = "") {
         return { code: 0, out: JSON.stringify(withImage(currentContainer(json()), args[0])) };
       case "origin":
         return { code: 0, out: serviceOrigin(json()) };
+      case "manifest-kind":
+        return { code: 0, out: manifestKind(stdin) };
+      case "aws-error-code":
+        return { code: 0, out: awsErrorCode(stdin) };
       case "active":
         return serviceIsActive(json()) ? { code: 0 } : { code: 1 };
       default:
