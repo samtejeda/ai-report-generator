@@ -1,0 +1,43 @@
+name: proof-manifest-steps
+# THROWAWAY (never merge): runs the REAL shell of the fixed deploy-staging steps on a runner. No AWS, no secrets.
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [fixed, old-build-command]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Pull the real step text out of the workflow
+        run: |
+          ruby -ryaml -e '
+            w = YAML.load_file(".github/workflows/deploy-staging.yml")
+            pick = ->(job, name) { w["jobs"][job]["steps"].find { |s| s["name"].to_s.start_with?(name) }["run"] }
+            File.write("s-build.sh", pick.("build", "Build the image"))
+            File.write("s-kind.sh", pick.("build", "The image is one plain manifest"))
+            File.write("s-load.sh", pick.("release", "Load the image and check"))
+          '
+          if [ "${{ matrix.variant }}" = old-build-command ]; then sed -i 's/ --provenance=false --sbom=false//' s-build.sh; fi
+          echo "build step text:"; cat s-build.sh
+      - name: Run the build step
+        run: bash -eo pipefail s-build.sh
+      - name: Run the media-type step (before anything is pushed)
+        run: bash -eo pipefail s-kind.sh
+      - name: Save, then run the release job's load step
+        env:
+          TESTED_ID: x
+        run: |
+          id="$(docker image inspect --format '{{.Id}}' aireport:deploy)"
+          docker save aireport:deploy | gzip > aireport-image.tar.gz
+          docker rmi aireport:deploy >/dev/null
+          TESTED_ID="$id" bash -eo pipefail s-load.sh
