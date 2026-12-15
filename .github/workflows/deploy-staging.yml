@@ -136,8 +136,11 @@ jobs:
           printf 'TEST_DATABASE_URL=%s\n' "$decoy" > .env.test.local
 
       # amd64 on purpose: what Fargate runs here (the service is created X86_64). No build argument, no secret, no variable.
-      - name: Build the image (linux/amd64)
-        run: docker build --platform linux/amd64 --tag aireport:deploy .
+      # --provenance=false --sbom=false: on this runner Docker uses the containerd image store, where a default build adds an
+      # attestation manifest and `docker push` then sends an image INDEX (amd64 + "unknown/unknown"), which ECR's basic scan
+      # refuses ("cannot be scanned", the first push-only run, 2026-12-14). With both off it is one plain manifest.
+      - name: Build the image (linux/amd64, one plain manifest)
+        run: docker build --platform linux/amd64 --provenance=false --sbom=false --tag aireport:deploy .
 
       - name: Remove the decoy files
         if: ${{ always() }}
@@ -148,6 +151,15 @@ jobs:
           arch="$(docker image inspect --format '{{.Os}}/{{.Architecture}}' aireport:deploy)"
           echo "image platform: $arch"
           [ "$arch" = "linux/amd64" ]
+
+      # What `docker push` will send, read from the daemon before anything is pushed: a tag in ECR is immutable, so a wrong
+      # artifact pushed once cannot be replaced under the same tag. Anything but a single manifest (an index, or a type the
+      # daemon does not report) stops the build.
+      - name: The image is one plain manifest, not an index
+        run: |
+          kind="$(docker image inspect --format '{{if .Descriptor}}{{.Descriptor.mediaType}}{{end}}' aireport:deploy | node scripts/ci/deploy-tools.mjs manifest-kind)"
+          echo "image manifest type: $kind"
+          [ "$kind" = "manifest" ] || { echo "::error::The image is not a single-platform manifest ($kind); ECR cannot scan an image index. See docs/RUNBOOK.md, Deploy to AWS staging."; exit 1; }
 
       - name: Audit the image
         run: node scripts/ci/image-audit.mjs aireport:deploy --sentinel "$IMAGE_DECOY"
@@ -245,6 +257,9 @@ jobs:
           gunzip -c aireport-image.tar.gz | docker load
           loaded="$(docker image inspect --format '{{.Id}}' aireport:deploy)"
           [ "$loaded" = "$TESTED_ID" ] || { echo "::error::The loaded image is not the one that was tested."; exit 1; }
+          kind="$(docker image inspect --format '{{if .Descriptor}}{{.Descriptor.mediaType}}{{end}}' aireport:deploy | node scripts/ci/deploy-tools.mjs manifest-kind)"
+          echo "image manifest type: $kind"
+          [ "$kind" = "manifest" ] || { echo "::error::The loaded image is not a single-platform manifest ($kind); nothing was pushed."; exit 1; }
 
       # No long-lived key: GitHub's OIDC token for the `staging` environment is exchanged for one hour of the deploy role.
       # Pinned to a commit (aws-actions/configure-aws-credentials v6.3.2). Session tagging is off: the trust policy
@@ -275,6 +290,11 @@ jobs:
             docker push "$registry/$ECR_REPOSITORY:$TAG"
             echo "pushed=true" >> "$GITHUB_OUTPUT"
           fi
+          # Whatever is under this tag (just pushed, or there from an earlier run) must be a single manifest. An index under an
+          # immutable tag cannot be fixed by re-running: it needs a new commit (new tag) or an admin deleting that image.
+          stored="$(aws ecr describe-images --repository-name "$ECR_REPOSITORY" --image-ids "imageTag=$TAG" --query 'imageDetails[0].imageManifestMediaType' --output text | node scripts/ci/deploy-tools.mjs manifest-kind)"
+          echo "stored manifest type: $stored"
+          [ "$stored" != "index" ] || { echo "::error::The image under this tag in ECR is an image index, which ECR cannot scan. Tags are immutable: deploy a newer commit (new tag), or delete that image as admin. See docs/RUNBOOK.md."; exit 1; }
           digest="$(aws ecr describe-images --repository-name "$ECR_REPOSITORY" --image-ids "imageTag=$TAG" --query 'imageDetails[0].imageDigest' --output text)"
           node scripts/ci/deploy-tools.mjs digest-ok "$digest" > /dev/null
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
@@ -292,13 +312,20 @@ jobs:
           PUSHED: ${{ steps.push.outputs.pushed }}
           DIGEST: ${{ steps.push.outputs.digest }}
         run: |
-          status=""
+          # The status call's error text is never printed (it can hold an account id); only its error code is.
+          status=""; code=""
           for _ in $(seq 1 30); do
-            status="$(aws ecr describe-image-scan-findings --repository-name "$ECR_REPOSITORY" --image-id "imageTag=$TAG" --query 'imageScanStatus.status' --output text 2>/dev/null || true)"
+            if out="$(aws ecr describe-image-scan-findings --repository-name "$ECR_REPOSITORY" --image-id "imageTag=$TAG" --query 'imageScanStatus.status' --output text 2> "$RUNNER_TEMP/scan-error.txt")"; then
+              status="$out"; code=""
+            else
+              status=""; code="$(node scripts/ci/deploy-tools.mjs aws-error-code < "$RUNNER_TEMP/scan-error.txt")"
+            fi
             [ "$status" = "COMPLETE" ] && break
             [ "$status" = "FAILED" ] && break
             sleep 10
           done
+          rm -f "$RUNNER_TEMP/scan-error.txt"
+          if [ -z "$status" ]; then status="UNAVAILABLE (AWS error: ${code:-none})"; fi
           counts="not_available"; rc=0
           if [ "$status" = "COMPLETE" ]; then
             set +e
@@ -314,10 +341,10 @@ jobs:
             echo "- image tag: $TAG"
             echo "- image digest: $DIGEST"
             echo "- pushed by this run: $PUSHED"
-            echo "- scan: ${status:-NOT_STARTED}; $counts"
+            echo "- scan: $status; $counts"
             if [ "$MODE" = "push_only" ]; then echo "- service: not touched"; fi
           } >> "$GITHUB_STEP_SUMMARY"
-          echo "scan: ${status:-NOT_STARTED}; $counts"
+          echo "scan: $status; $counts"
           [ "$rc" -eq 0 ] || { echo "::error::The scan did not complete, or found a CRITICAL vulnerability. The image stays in ECR and is not deployed."; exit 1; }
 
       # ---- deploy mode only from here -------------------------------------------------------------------------------

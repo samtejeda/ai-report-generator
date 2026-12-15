@@ -33,6 +33,23 @@ describe("deploy-tools", () => {
     expect(run(["scan-counts"], JSON.stringify({ findingSeverityCounts: { HIGH: 2, LOW: 1 } }))).toEqual({ code: 0, out: "critical=0 high=2 medium=0 low=1 other=0" });
     expect(run(["scan-counts"], JSON.stringify({ findingSeverityCounts: { CRITICAL: 1 } }))).toEqual({ code: 1, out: "critical=1 high=0 medium=0 low=0 other=0" });
   });
+  it("manifest-kind tells a single-platform manifest from an image index, and anything else is unknown", () => {
+    const kind = (text: string) => run(["manifest-kind"], text);
+    expect(kind("application/vnd.oci.image.manifest.v1+json\n")).toEqual({ code: 0, out: "manifest" });
+    expect(kind("application/vnd.docker.distribution.manifest.v2+json")).toEqual({ code: 0, out: "manifest" });
+    expect(kind("application/vnd.oci.image.index.v1+json")).toEqual({ code: 0, out: "index" });
+    expect(kind("application/vnd.docker.distribution.manifest.list.v2+json\n")).toEqual({ code: 0, out: "index" });
+    for (const other of ["", "None", "null", "application/octet-stream", "application/vnd.oci.image.index.v1+json.evil", "x application/vnd.oci.image.manifest.v1+json"]) expect(kind(other), other).toEqual({ code: 0, out: "unknown" });
+    // only the three fixed words ever come out, whatever goes in
+    expect(kind("arn:aws:ecr:us-east-2:123456789012:repository/secret").out).toBe("unknown");
+  });
+  it("aws-error-code prints the error code and never the rest of the message", () => {
+    const err = "\nAn error occurred (ScanNotFoundException) when calling the DescribeImageScanFindings operation: Image scan does not exist for the image with '{imageDigest:sha256:abc, imageTag:sha-1}' in the repository with name 'aireport-staging' in the registry with id '123456789012'\n";
+    expect(run(["aws-error-code"], err)).toEqual({ code: 0, out: "ScanNotFoundException" });
+    expect(run(["aws-error-code"], "An error occurred (UnsupportedImageTypeException) when calling the StartImageScan operation: x")).toEqual({ code: 0, out: "UnsupportedImageTypeException" });
+    for (const other of ["", "Could not connect to the endpoint URL", "An error occurred (bad code!) when calling", "An error occurred () when calling", `An error occurred (${"A".repeat(65)}) when calling`]) expect(run(["aws-error-code"], other), other).toEqual({ code: 0, out: "unknown" });
+    expect(run(["aws-error-code"], err).out).not.toMatch(/123456789012|aireport|sha256/);
+  });
   it("an unknown command is a usage error", () => {
     expect(run(["frobnicate"]).code).toBe(2);
     expect(run([]).code).toBe(2);
