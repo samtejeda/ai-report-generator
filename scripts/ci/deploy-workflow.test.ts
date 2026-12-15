@@ -252,6 +252,29 @@ describe("the local smoke action", () => {
   });
 });
 
+describe("the AWS trust policy in the setup guide", () => {
+  // This repository sends GitHub's ID-based OIDC subject (use_immutable_subject: true), so a trust policy written with the
+  // name form never matches and the first deploy fails with "Not authorized to perform sts:AssumeRoleWithWebIdentity".
+  const NAME_FORM = "repo:samtejeda/ai-report-generator:environment:staging";
+  it("trusts the ID-based subject for the staging environment, written with placeholders", () => {
+    expect(guide).toContain('"token.actions.githubusercontent.com:sub": "repo:samtejeda@${OWNER_ID}/ai-report-generator@${REPO_ID}:environment:staging"');
+    expect(guide).toContain("`Not authorized to perform sts:AssumeRoleWithWebIdentity`");
+    expect(guide).toContain("actions/oidc/customization/sub");
+    expect(guide).toMatch(/\.owner\.id, \.id/);
+  });
+  it("never shows the name form as the thing to trust, in the guide or in a workflow", () => {
+    for (const [name, text] of [["guide", guide], ["deploy-staging", read(".github/workflows/deploy-staging.yml")], ["rollback-staging", read(".github/workflows/rollback-staging.yml")]] as const) {
+      expect(text, name).not.toContain(NAME_FORM);
+    }
+  });
+  it("commits no real owner or repository id anywhere it is mentioned", () => {
+    for (const [name, text] of [["guide", guide], ["deploy-staging", read(".github/workflows/deploy-staging.yml")], ["runbook", read("docs/RUNBOOK.md")]] as const) {
+      expect(text, name).not.toMatch(/samtejeda@\d|ai-report-generator@\d/);
+      expect(text, name).not.toMatch(/(?:OWNER_ID|REPO_ID)=\d/);
+    }
+  });
+});
+
 describe("what the workflows depend on", () => {
   it("only reads GitHub variables that the setup guide has Sam create, under the same names", () => {
     const used = new Set([...(deploy + rollback).matchAll(/vars\.([A-Z_]+)/g)].map((m) => m[1]));

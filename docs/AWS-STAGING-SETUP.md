@@ -162,6 +162,23 @@ aws iam put-role-policy --role-name ecsTaskExecutionRole --policy-name read-stag
 
 The trust policy is the whole security of this step: it names this repository **and** the `staging` environment, so a workflow on another branch, another repository or another environment cannot get the role.
 
+**Which subject GitHub sends: the ID-based one.** This repository uses GitHub's immutable, ID-based OIDC subject (`use_immutable_subject` is `true`), so the token's `sub` is `repo:<owner>@<owner id>/<repo>@<repo id>:environment:staging`, **not** the name form `repo:<owner>/<repo>:environment:staging`. A trust policy written with the name form never matches, and the first deploy fails at "Configure AWS credentials" with `Not authorized to perform sts:AssumeRoleWithWebIdentity` (the same message as for a wrong role ARN, a wrong `aud`, or a run that is not in the `staging` environment; if the ARN and the environment are right, the subject is the next thing to compare). The IDs are numbers, they are public, and they are not secrets, but they are not written in this repository: you read them yourself.
+
+**Read the two IDs on your laptop** (the repository is public, so no sign-in is needed for the first command; the second needs `gh` signed in as a repository admin and is the exact value GitHub will send, use it to double-check):
+
+```sh
+curl -s https://api.github.com/repos/samtejeda/ai-report-generator | python3 -c 'import json,sys; r=json.load(sys.stdin); print("OWNER_ID="+str(r["owner"]["id"])); print("REPO_ID="+str(r["id"]))'
+# or, with gh:  gh api repos/samtejeda/ai-report-generator --jq '.owner.id, .id'
+gh api repos/samtejeda/ai-report-generator/actions/oidc/customization/sub --jq '.use_immutable_subject, .sub_claim_prefix'
+#   prints  true  and  repo:samtejeda@<owner id>/ai-report-generator@<repo id>
+```
+
+**You should see:** two numbers, and `true` with a prefix that has those same two numbers in it. Then, in **CloudShell** (not on your laptop), set them once per session next to the `export` lines of step 1.3, typing the numbers you just read (placeholders below, never the real numbers in a file in this repository):
+
+```sh
+export OWNER_ID=<the owner id you read>  REPO_ID=<the repository id you read>
+```
+
 ```sh
 mkdir -p ~/aireport-aws && cd ~/aireport-aws     # in CloudShell, never inside the repository
 
@@ -175,7 +192,7 @@ cat > trust-staging.json <<EOF
     "Condition": {
       "StringEquals": {
         "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
-        "token.actions.githubusercontent.com:sub": "repo:samtejeda/ai-report-generator:environment:staging"
+        "token.actions.githubusercontent.com:sub": "repo:samtejeda@${OWNER_ID}/ai-report-generator@${REPO_ID}:environment:staging"
       }
     }
   }]
@@ -186,6 +203,12 @@ aws iam create-role --role-name aireport-staging-deploy \
   --assume-role-policy-document file://trust-staging.json \
   --max-session-duration 3600 \
   --description "GitHub Actions deploy to staging: this repo, environment staging only"
+```
+
+**If the role already exists with the name-form subject** (the first push-only run on 2026-12-14 hit exactly this), correct only the trust policy; the permissions below are untouched:
+
+```sh
+aws iam update-assume-role-policy --role-name aireport-staging-deploy --policy-document file://trust-staging.json
 ```
 
 Now its permissions. **Least privilege, written from the action names in AWS's documentation, not yet run.** It can push to one repository, read and update one service, pass the two roles, and read what the deploy check needs. It **cannot** read the SSM parameters, create roles, touch other services, or see the database.
@@ -224,7 +247,7 @@ aws iam put-role-policy --role-name aireport-staging-deploy --policy-name deploy
 aws iam get-role --role-name aireport-staging-deploy --query 'Role.[RoleName,Arn]' --output text
 ```
 
-**You should see:** the last command prints `aireport-staging-deploy` and an ARN `arn:aws:iam::<ACCOUNT_ID>:role/aireport-staging-deploy`. Write that ARN down for step 6 (not secret). Console check: **IAM, Roles, aireport-staging-deploy, Trust relationships** shows the `repo:samtejeda/ai-report-generator:environment:staging` line, and **Permissions** shows one inline policy `deploy-staging`.
+**You should see:** the last command prints `aireport-staging-deploy` and an ARN `arn:aws:iam::<ACCOUNT_ID>:role/aireport-staging-deploy`. Write that ARN down for step 6 (not secret). Console check: **IAM, Roles, aireport-staging-deploy, Trust relationships** shows the line `repo:samtejeda@<owner id>/ai-report-generator@<repo id>:environment:staging` (with your two numbers), and **Permissions** shows one inline policy `deploy-staging`.
 
 **If the first deploy (PR B) fails with `AccessDenied`**, the error names the missing action. Send it to platform-ops; it is added by name to the one statement it belongs to. **Never** widen anything to `"Action": "*"` or `"Resource": "*"` to make it pass. The `ReadForTheDeployCheck` group is my best guess of what monitoring a deploy reads and is the part most likely to need one correction.
 
