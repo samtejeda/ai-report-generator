@@ -5,7 +5,7 @@ For PROGRESS decision 22: a public **staging** copy of the app (a container on E
 **How to use it.** Do the steps in order. Each step ends with **You should see**; if you do not see it, stop there and tell platform-ops what you did see (the error text is fine to share, a secret never is). Nothing here is a hurry: every step can wait a day.
 
 **Rules for this guide (they come from `CLAUDE.md`, they are not optional):**
-- **Never type a secret or a password into chat, a pull request, an issue, or a file in this repository.** You type values into the AWS and Neon consoles, or into your own terminal with `read -rs` (the characters are not shown and not saved in shell history).
+- **Never type a secret or a password into chat, a pull request, an issue, or a file in this repository.** You type values into the AWS and Neon consoles, or into your own terminal with the hidden-input form in "How to paste commands" below (the characters are not shown and not saved in shell history), or you let a command generate them (step 5.7) so no human ever types or copies them.
 - **Never use the AWS root account again after step 1.** Root keeps its MFA and stays locked away. Create no access keys for root.
 - **Never put the Neon owner connection string (`DATABASE_URL_UNPOOLED`) in AWS or GitHub.** It lives on your laptop only, for migrations and `bootstrap-owner`.
 - **Synthetic data only.** Staging is not covered by any BAA. No real client, no real practice, no real name goes in.
@@ -33,6 +33,13 @@ Pick the names once and keep them (the guide uses these everywhere):
 | GitHub environment | `staging` |
 | SSM parameter prefix | `/aireport/staging/` |
 | Neon project | `aireport-staging` |
+
+### How to paste commands (read this once)
+
+- **Your laptop shell is zsh and CloudShell is bash.** The blocks below work in both, because they use `printf 'prompt: '; read -rs NAME` and **not** `read -p`. In zsh `read -p` means something else entirely: it fails with `no coprocess` and leaves the variable **empty**, and the command after it then runs with nothing.
+- **A `read` line pasted together with the lines after it swallows them.** The shell hands `read` the next pasted line as the answer, so the real value is never asked for and the rest of the block runs wrong (with zsh we saw `read` take the next line `X=2` as the value and leave `X` empty). So every block that holds a `read` is **one parenthesized block**, `( ... )`: paste **only that block**, wait for its prompt, type or paste the value, press Enter, and only then paste the next thing. Never paste a `read` block and the command after it together.
+- **A single value that is not a secret** (a host name, a tag): put it on one line in single quotes, `NAME='value'`, and nothing after it on that line. Quotes keep `?`, `&` and `$` in it from being read by the shell. Do not use this for a password or a URL that holds one (it would be saved in history).
+- **CloudShell closes when idle** (AWS: 20 to 30 minutes of inactivity). A closed CloudShell **forgets every variable and every running block**; only the files in your home folder stay. Do each CloudShell block from start to finish in one sitting, in one tab, and expect to repeat the three `export` lines of step 1.3 in a new session.
 
 ### If a step says the service is blocked (your plan)
 
@@ -290,19 +297,44 @@ A **new, separate** Neon project, never a branch of dev. Neon's Free plan has no
 1. Neon console, **New project**. Name `aireport-staging`, **Postgres 18** (the dev project is on 18), region **AWS US East 2 (Ohio)** (`aws-us-east-2`, the same region as the app, so the app and its database sit together).
 2. **You should see:** the project dashboard with a default branch `main`, a database `neondb`, and a role `neondb_owner`. **Do not copy any connection string into chat or a file.**
 
-### 5.2 Get the two host names (not the passwords yet)
+### 5.2 Get the two host names (not the passwords yet) and check the pooled one
 
-On the dashboard, **Connect**. With **Connection pooling** switched **off** the host is `ep-xxxx.us-east-2.aws.neon.tech` (direct, for the owner). With it **on** the host is `ep-xxxx-pooler.us-east-2.aws.neon.tech` (pooled, for the app). Note the endpoint name `ep-xxxx` (it is not a secret and `npm run db:status` prints it so you can confirm which database you are touching).
+**Copy each host from the Neon dialog. Never type or build a host from the region.** On the dashboard click **Connect**; the host is shown with **Connection pooling** switched **off** (direct, for the owner) and with it switched **on** (pooled, for the app). A real host carries a cluster segment between the endpoint and the region: ours looks like `ep-<name>-pooler.c-8.us-east-2.aws.neon.tech`, **not** `ep-<name>-pooler.us-east-2.aws.neon.tech`. Do not type the region-only form on this project: it is the mistake this step is here to prevent (on staging, 2026-12, the app got `28P01` "password authentication failed" for **every** role, even a brand-new throwaway one, because the host was wrong, not the password). Note the endpoint name `ep-<name>` (not a secret; `npm run db:status` prints it so you can confirm which database you are touching).
 
-### 5.3 Run the migrations on staging, from your laptop
-
-The command asks for the **owner** URL without echoing it, uses it for these commands only (the parentheses keep it out of your shell afterwards), and **a value in the shell beats `.env.local`**, so the dev database in `.env.local` is not touched. Copy the owner URL from **Connect** with pooling off, role `neondb_owner`.
+**Check the pooled host now, from your laptop, with the app's own driver** (the repository's `@neondatabase/serverless`, the same package and WebSocket path the app uses; **not `psql`**: a `psql` run in CloudShell could not be used to test Neon logins (observed on staging, cause not established), so a failure there proves nothing). In **Connect**, switch **Connection pooling on**, role `neondb_owner`, and copy the whole connection string. Then, in the repository folder, paste this **one block** and, at the prompt, paste the string (nothing is shown):
 
 ```sh
 cd ~/path/to/ai-report-generator
-( read -rs -p "staging OWNER url (direct host, neondb_owner): " DATABASE_URL_UNPOOLED; echo
+( printf 'staging OWNER url, POOLING ON, copied from Connect: '; read -rs URL_UNDER_TEST; echo
+  export URL_UNDER_TEST
+  node --input-type=module <<'EOF'
+import { Pool } from "@neondatabase/serverless";
+const pool = new Pool({ connectionString: process.env.URL_UNDER_TEST });
+pool.on("error", () => {}); // without a listener a failed connect throws and prints the connection settings, password included
+try {
+  const r = await pool.query("select current_user as role");
+  console.log("OK, connected as", r.rows[0].role);
+} catch (e) {
+  console.log("FAILED, SQLSTATE", /^[0-9A-Z]{5}$/.test(String(e?.code)) ? e.code : "unknown");
+  process.exitCode = 1;
+} finally {
+  await pool.end().catch(() => {});
+}
+EOF
+)
+```
+
+**You should see:** `OK, connected as neondb_owner`. It prints a SQLSTATE code only, never the message, the host or the password. **If you see `FAILED, SQLSTATE 28P01`** the pooled **host** is the first suspect (every role fails the same way, including the owner you just copied from the dialog): compare the host character by character with the Connect dialog, then check that you switched pooling **on**. Do not go on until this prints `OK`.
+
+### 5.3 Run the migrations on staging, from your laptop
+
+The command asks for the **owner** URL without echoing it, uses it for these commands only (the parentheses keep it out of your shell afterwards), and **a value in the shell beats `.env.local`**, so the dev database in `.env.local` is not touched. Copy the owner URL from **Connect** with pooling off, role `neondb_owner` (paste only the one block, as in "How to paste commands").
+
+```sh
+cd ~/path/to/ai-report-generator
+( printf 'staging OWNER url (direct host, neondb_owner): '; read -rs DATABASE_URL_UNPOOLED; echo
   export DATABASE_URL_UNPOOLED
-  npm run db:status        # first line MISSING: this is a new empty database. CHECK the printed endpoint name is the staging one (ep-xxxx from 5.2), NOT dev.
+  npm run db:status        # first line MISSING: this is a new empty database. CHECK the printed endpoint name is the staging one (ep-<name> from 5.2), NOT dev.
   npm run db:migrate
   npm run db:status        # first line OK
 )
@@ -312,18 +344,16 @@ cd ~/path/to/ai-report-generator
 
 ### 5.4 Create the two login roles (SQL, never the Neon Roles page)
 
-The app connects as a login role that belongs to a least-privilege group role the migrations created (`docs/RUNBOOK.md`: "Database roles and the app login", "Authentication role and login"). **Roles made on Neon's Roles page are `neon_superuser` members and would bypass the grants; make them with SQL.**
+The app connects as a login role that belongs to a least-privilege group role the migrations created (`docs/RUNBOOK.md`: "Database roles and the app login", "Authentication role and login"). **Roles made on Neon's Roles page are `neon_superuser` members and would bypass the grants; make them with SQL.** Here the roles are created **without a password**; step 5.7 sets the passwords from a command, so nobody types or retypes one.
 
-1. Make two passwords (shown on your screen once; paste each straight into the SQL below, then into your password manager):
-   `openssl rand -hex 24` (run it twice).
-2. Neon console, **SQL Editor** (connected to `neondb` on the staging project). Run, replacing the two `<...>` with your two passwords:
+1. Neon console, **SQL Editor** (connected to `neondb` on the staging project). Run (an "already exists" error means you did this before: go on):
 
 ```sql
-CREATE ROLE app_login_staging  LOGIN PASSWORD '<first password>'  IN ROLE app_runtime;
-CREATE ROLE auth_login_staging LOGIN PASSWORD '<second password>' IN ROLE auth_runtime;
+CREATE ROLE app_login_staging  LOGIN IN ROLE app_runtime;
+CREATE ROLE auth_login_staging LOGIN IN ROLE auth_runtime;
 ```
 
-3. Check (this prints no password):
+2. Check (this prints no password):
 
 ```sql
 select rolname,
@@ -333,14 +363,14 @@ select rolname,
 from pg_roles where rolname in ('app_login_staging','auth_login_staging') order by rolname;
 ```
 
-**You should see:** two rows; `is_superuser_member` is **false** on both; `app_login_staging` is true under `app_runtime` and false under `auth_runtime`; `auth_login_staging` the reverse. If either `is_superuser_member` is true, **stop** and tell platform-ops.
+**You should see:** two rows; `is_superuser_member` is **false** on both; `app_login_staging` is true under `app_runtime` and false under `auth_runtime`; `auth_login_staging` the reverse. If either `is_superuser_member` is true, **stop** and tell platform-ops. The roles cannot sign in yet (no password): that is step 5.7.
 
 ### 5.5 The first owner (a synthetic practice)
 
 Staging has no sign-up; the practice and its first owner come from `scripts/bootstrap-owner.mjs`. Use an email you control (it is stored in the staging database; staging holds synthetic data only, so a throwaway alias such as `you+aireport-staging@your-domain` is better than your main address) and a practice name that is obviously fake.
 
 ```sh
-( read -rs -p "staging OWNER url (direct host, neondb_owner): " DATABASE_URL_UNPOOLED; echo
+( printf 'staging OWNER url (direct host, neondb_owner): '; read -rs DATABASE_URL_UNPOOLED; echo
   export DATABASE_URL_UNPOOLED
   node scripts/bootstrap-owner.mjs --org "Staging practice (synthetic)" --email "<your alias>" --name "Staging Owner"            # dry run
 )
@@ -356,17 +386,81 @@ Optional but useful so staging shows the report screens: run the same block with
 
 The practice's `inference_endpoint` is **unset**, so "Generate" answers `409 inference_not_configured` and nothing is sent anywhere. Do not set one; how staging reaches a model is still undecided (PROGRESS, tunnel plan; Tailscale is an option under evaluation).
 
-### 5.7 Store the two app URLs in SSM (the last bit of step 4)
+### 5.7 Set the two passwords, test the two URLs, store them in SSM (one CloudShell block)
 
-Build each URL in your terminal without echoing it, and paste into the console. The shape is the **pooled** host with the **login role**, not the owner:
+This is the last bit of step 4, and the one place where passwords and URLs exist. Everything happens in **one CloudShell tab, in one sitting**: the passwords are generated in the shell, set in Neon from a line the shell prints, tested with the app's driver, and stored with `aws ssm put-parameter --overwrite`. Nobody types a password or a URL, and nothing goes through the clipboard except the printed SQL lines and the host. **CloudShell closes when idle** (20 to 30 minutes) and then forgets the passwords it generated: if that happens, start this step again from 5.7.1 (the block generates new passwords and sets them over the old ones; it is safe to repeat).
 
-`postgresql://app_login_staging:<first password>@ep-xxxx-pooler.us-east-2.aws.neon.tech/neondb?sslmode=require`
-`postgresql://auth_login_staging:<second password>@ep-xxxx-pooler.us-east-2.aws.neon.tech/neondb?sslmode=require`
+**5.7.1 Once: the check script (no secret in it).** The driver is installed from the npm registry at exactly the version in this repository's `package-lock.json` (1.2.2: no dependencies, no install script), with scripts off:
 
-1. Parameter Store, **Create parameter**, name `/aireport/staging/DATABASE_URL`, SecureString, default key, value = the first URL (type it in the console). Create.
-2. Same for `/aireport/staging/AUTH_DATABASE_URL` with the second URL.
+```sh
+mkdir -p ~/aireport-aws/neon-test && cd ~/aireport-aws/neon-test
+npm init -y > /dev/null
+npm install --ignore-scripts --no-audit --no-fund --save-exact @neondatabase/serverless@1.2.2
+node -e 'console.log("node", process.version, "| WebSocket:", typeof WebSocket)'
+```
 
-**You should see** (in CloudShell): `aws ssm describe-parameters --parameter-filters "Key=Path,Values=/aireport/staging" --query 'Parameters[].Name' --output text` lists all four names. Neither password is in any file or message.
+**You should see:** `WebSocket: function` (Node 22 or newer; it is the built-in WebSocket the app also relies on). If it says `undefined`, this CloudShell's Node is too old to run the check: use the laptop check of 5.2 for the host and rely on step 8.3 for the rest, and tell platform-ops. Then create the script:
+
+```sh
+cat > ~/aireport-aws/neon-test/check.mjs <<'EOF'
+import { Pool } from "@neondatabase/serverless";
+const pool = new Pool({ connectionString: process.env.URL_UNDER_TEST });
+pool.on("error", () => {}); // without a listener a failed connect throws and prints the connection settings, password included
+try {
+  const r = await pool.query("select current_user as role");
+  console.log("OK, connected as", r.rows[0].role);
+} catch (e) {
+  console.log("FAILED, SQLSTATE", /^[0-9A-Z]{5}$/.test(String(e?.code)) ? e.code : "unknown");
+  process.exitCode = 1;
+} finally {
+  await pool.end().catch(() => {});
+}
+EOF
+```
+
+**5.7.2 The block.** Open the Neon **SQL Editor** in another browser tab first. Paste this **one block** into CloudShell (the `export` lines of step 1.3 must be set in this session) and follow its prompts:
+
+```sh
+(
+  set -u
+  APP_PW="$(openssl rand -hex 24)"; AUTH_PW="$(openssl rand -hex 24)"
+  echo "1) In the Neon SQL Editor (staging project, database neondb) run these two lines, then come back:"
+  echo
+  echo "ALTER ROLE app_login_staging  PASSWORD '${APP_PW}';"
+  echo "ALTER ROLE auth_login_staging PASSWORD '${AUTH_PW}';"
+  echo
+  printf '2) Press Enter when Neon says both ran: '; read -r _
+  printf '3) The POOLED host, copied from the Neon Connect dialog with pooling ON (the host only, nothing else): '; read -r HOST
+  case "$HOST" in
+    ep-*-pooler.*.aws.neon.tech) ;;
+    *) echo "STOP: that is not a pooled Neon host (ep-...-pooler....aws.neon.tech). Copy it from the Connect dialog."; exit 1 ;;
+  esac
+  case "$HOST" in *.c-[0-9]*.*) ;; *) echo "NOTE: this host has no cluster segment (like c-8). Real hosts here have one: compare with the dialog before you go on." ;; esac
+  APP_URL="postgresql://app_login_staging:${APP_PW}@${HOST}/neondb?sslmode=require"
+  AUTH_URL="postgresql://auth_login_staging:${AUTH_PW}@${HOST}/neondb?sslmode=require"
+  cd ~/aireport-aws/neon-test
+  echo "4) Testing both logins with the app's driver:"
+  URL_UNDER_TEST="$APP_URL"  node check.mjs || { echo "STOP: the app login failed; nothing was stored."; exit 1; }
+  URL_UNDER_TEST="$AUTH_URL" node check.mjs || { echo "STOP: the auth login failed; nothing was stored."; exit 1; }
+  put() { f="$(mktemp)"; printf '%s' "$2" > "$f"; aws ssm put-parameter --name "$1" --type SecureString --overwrite --value "file://$f" --query Version --output text; rm -f "$f"; }
+  echo "5) Storing in SSM (the number is the parameter version):"
+  put /aireport/staging/DATABASE_URL "$APP_URL"
+  put /aireport/staging/AUTH_DATABASE_URL "$AUTH_URL"
+  echo
+  echo "6) NOW save these two passwords in your password manager (entry: staging login roles). They are shown above, in the two ALTER lines, and nowhere else:"
+  echo "   app_login_staging and auth_login_staging"
+)
+```
+
+**You should see:** `OK, connected as app_login_staging`, then `OK, connected as auth_login_staging`, then two version numbers (1 on a first run, higher on a repeat). **If a test says `FAILED, SQLSTATE 28P01`** nothing is stored. The same code for **both** roles means the **host** is wrong (compare it with the Connect dialog; pooling must be on); for one role only, the `ALTER ROLE` line for that role did not run in Neon. `FAILED, SQLSTATE unknown` is something else (the host is not reachable, or the block ran in a Node that cannot open a WebSocket): tell platform-ops. Do not use `psql` from CloudShell to test: it could not be used to test Neon logins on staging (cause not established), and its failure proves nothing.
+
+**5.7.3 Check what is stored (names, versions and types only, never values):**
+
+```sh
+aws ssm get-parameters --names /aireport/staging/DATABASE_URL /aireport/staging/AUTH_DATABASE_URL /aireport/staging/BETTER_AUTH_SECRET /aireport/staging/BETTER_AUTH_URL --query 'Parameters[].[Name,Type,Version]' --output text
+```
+
+**You should see:** four lines, each `SecureString`. A running service reads the new values only when its task starts: restart it as in 8.4 (`stop-task`). Neither password is in any file or message; they are in your password manager and in Neon.
 
 ---
 
@@ -488,7 +582,7 @@ curl -s https://<address>/api/live      # {"status":"ok"}
 curl -s https://<address>/api/health    # ok (it reaches the database as app_login_staging)
 ```
 
-**You should see:** `{"status":"ok"}` and then the health answer `ok`. A 503 `unavailable` on `/api/health` means the database URL or the role is wrong: check the ECS service's logs (**CloudWatch, Log groups, `/aws/ecs/default/aireport-staging-...`**; the message names the variable, never the value) and step 5.4 and 5.7.
+**You should see:** `{"status":"ok"}` and then the health answer `ok`. A 503 `unavailable` on `/api/health` means the database URL, the host or the role is wrong. **The app does not say which:** the health route hides the error on purpose and the log has no line for it (see "Staging database login" in `docs/RUNBOOK.md`). Find out with the app's own driver, not by guessing: repeat the 5.2 check (host) and the 5.7 block (it sets fresh passwords, tests both logins and stores them). The usual cause is a host typed from the region instead of copied from the Neon Connect dialog (it is missing the cluster segment, `c-8` in ours), which answers `28P01` for **every** role. The ECS service's logs are in **CloudWatch, Log groups, `/aws/ecs/default/aireport-staging-...`**.
 
 ### 8.4 Tell the app its own address, then restart the task
 
@@ -569,6 +663,8 @@ I ran **none** of the AWS, Neon or GitHub steps; there is no AWS account access 
 11. **The image on Fargate itself** and its **memory under real use** (CI ran it at 1 GB in Docker, not on Fargate). The image is the one CI builds for amd64; I never ran an arm64 build.
 12. **Cost.** Every figure is the estimate in `docs/COSTS.md`; nothing has been billed yet.
 13. **The ECR scan-on-push result** for our image. The first push-only run (2026-12-14) failed here because the pushed artifact was an image index; the fix (single plain manifest) is proven on a runner against a local registry, not yet against ECR. The next push-only run in step 7 is the first real look at the counts.
+14. **Step 5.7 in CloudShell** (written 2026-12-18, run only in fragments here): the block's shell logic was run in bash with stand-ins for `aws` and `node` (prompts, the host guard, stop-before-store); the check script was run for real against a made-up Neon host (it answers `28P01`) and against a closed local port (it prints `FAILED, SQLSTATE unknown`). **Not run:** the real `aws ssm put-parameter --overwrite --value file://...` (the `file://` form for a parameter value is from the AWS CLI's documented parameter-file syntax), the `npm install` in CloudShell, and whether CloudShell's Node is 22 or newer (the check needs the built-in WebSocket).
+15. **A cluster segment on every Neon host.** Our project's hosts have one (`c-8`); I do not know that every Neon host does, so the 5.7 block only warns when it is missing and relies on the login test.
 
 ## Sources (read 2026-12-03)
 
