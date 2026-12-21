@@ -221,7 +221,7 @@ Application-level, written explicitly by route handlers. Not an ORM hook or DB t
 - Passwords, tokens, API keys (no full request bodies)
 - Health-check noise
 
-**Implementation:** small `lib/audit.ts` helper. Called explicitly from each route handler. Append-only at the DB permission level. Audit failure logs to Sentry but doesn't block user action (except deletes — TBD).
+**Implementation:** small `lib/audit.ts` helper. Called explicitly from each route handler. Append-only at the DB permission level. Audit failure logs to Sentry but doesn't block user action, except exports and deletes, which fail closed (an export is released only after its audit row is written).
 
 ## Development sequence
 
