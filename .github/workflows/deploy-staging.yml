@@ -265,7 +265,7 @@ jobs:
       # No long-lived key: GitHub's OIDC token for the `staging` environment is exchanged for one hour of the deploy role.
       # Pinned to a commit (aws-actions/configure-aws-credentials v6.3.2). Session tagging is off: the trust policy
       # (docs/AWS-STAGING-SETUP.md 3.3) allows sts:AssumeRoleWithWebIdentity only, not sts:TagSession.
-      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739
         with:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
@@ -430,7 +430,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739
         with:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
