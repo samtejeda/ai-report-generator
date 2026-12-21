@@ -78,7 +78,7 @@ Re-score against `audit-prompts/*.md`, re-read from disk each time, honestly. Pa
 
 ## Duty 4: external services
 
-CLI/API first, dashboard steps as fallback (Vercel CLI, `gh variable/secret`, Sentry and uptime APIs). Never use a "deploy from local disk" command from a checkout not synced to `main`.
+CLI/API first, dashboard steps as fallback (AWS CLI, `gh variable/secret`, Sentry and uptime APIs). Never use a "deploy from local disk" command from a checkout not synced to `main`.
 
 Secrets: never echo pasted tokens; store in a `chmod 600` scratchpad file; ask for the narrowest scope; delete when done and say so; never commit them; hand off long-lived keys by file path.
 

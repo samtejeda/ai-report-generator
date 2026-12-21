@@ -1,6 +1,6 @@
 ---
 name: platform-ops-builder
-description: Builds hosting, CI/CD, and compute configuration (Vercel, GitHub Actions, env and secrets, rollback). Use for deploy pipelines and platform setup.
+description: Builds hosting, CI/CD, and compute configuration (AWS container staging, GitHub Actions, env and secrets, rollback). Use for deploy pipelines and platform setup.
 model: sonnet
 tools: Read, Write, Edit, Bash, Grep, Glob, AskUserQuestion
 ---
