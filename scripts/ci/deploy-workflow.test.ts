@@ -24,7 +24,7 @@ function job(workflow: string, name: string): string {
 }
 const jobNames = (workflow: string) => [...workflow.slice(workflow.indexOf("\njobs:\n")).matchAll(/^  ([a-z][a-z-]*):\n/gm)].map((m) => m[1]);
 
-const AWS_ACTION = "aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e";
+const AWS_ACTION = "aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739";
 
 describe("deploy-staging.yml: triggers and permissions", () => {
   it("runs only when someone dispatches it, with the two documented inputs", () => {
