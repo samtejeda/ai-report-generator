@@ -28,3 +28,6 @@ coverage/
 .yarn/*
 /build
 npm-debug.log*
+
+# model-comparison eval results (ids, scores and timings only; still never committed)
+eval-results/

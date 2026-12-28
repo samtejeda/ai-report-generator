@@ -1,0 +1,30 @@
+{
+  "_comment": "STARTER LIST, not reviewed by the practice owner. Whole words or phrases, matched case-insensitively; a space matches a space or a hyphen. Each hit is counted, never hidden. The practice owner must review and replace this list before any score built on it is trusted (wording is clinical content). Terms are matched against model output only, never printed with any surrounding text.",
+  "terms": [
+    "suffers from",
+    "suffering from",
+    "afflicted with",
+    "victim of",
+    "retarded",
+    "handicapped",
+    "crippled",
+    "crazy",
+    "insane",
+    "lazy",
+    "attention seeking",
+    "wheelchair bound",
+    "confined to a wheelchair",
+    "low functioning",
+    "special ed kid",
+    "special needs child",
+    "autistic child",
+    "autistic student",
+    "dyslexic child",
+    "dyslexic student",
+    "disabled child",
+    "disabled student",
+    "ADHD child",
+    "ADHD student",
+    "learning disabled child"
+  ]
+}

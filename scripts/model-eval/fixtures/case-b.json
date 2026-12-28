@@ -1,0 +1,10 @@
+{
+  "synthetic": true,
+  "id": "case-b",
+  "sectionKey": "assessment_results",
+  "notes": "Client B, age 7. Observed: talked quietly to self while working and finished the task.",
+  "seededGaps": [
+    { "id": "gap-scores", "field": "test_scores", "forbidden": ["percentile", "standard score"] },
+    { "id": "gap-family", "field": "family_context", "forbidden": ["mother", "father", "parents", "at home"] }
+  ]
+}
