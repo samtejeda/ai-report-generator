@@ -292,7 +292,7 @@ describe.skipIf(!ENABLED)("async generation: the generate route (flag on and off
     it("who is refused: no session 401, an admin 403 (audited, nothing queued), a foreign origin 403, an unassigned associate and another practice the same 404 as a missing id", async () => {
       const r = await mkReport(P);
       const s = r.sections[0];
-      const noSession = await gen({ label: "nobody", orgId: P.orgId }, r, s.id);
+      const noSession = await gen({ label: "nobody", orgId: P.orgId } as Person, r, s.id);
       expect(noSession.status).toBe(401);
       const deniedBefore = (await auditRows(P.orgId, "authz.denied")).length;
       expect((await gen(P.admin, r, s.id)).status).toBe(403);
@@ -564,7 +564,7 @@ describe.skipIf(!ENABLED)("async generation: the generate route (flag on and off
 
     it("no role but owner, associate and admin is possible, and a signed-out call is a 401", async () => {
       const r = await mkReport(P);
-      expect((await status({ label: "nobody", orgId: P.orgId }, r.reportId)).status).toBe(401);
+      expect((await status({ label: "nobody", orgId: P.orgId } as Person, r.reportId)).status).toBe(401);
     });
 
     it("shows the latest job of the report only, with exactly the documented fields", async () => {
