@@ -1289,6 +1289,326 @@ describe.skipIf(!ENABLED)("database integration (Neon test branch)", () => {
     });
   });
 
+  describe("async generation jobs (migration 0021; docs/ASYNC-GENERATION.md, slice 2)", () => {
+    // Nothing in the app writes these rows yet (slice 3 does); these tests prove the database enforces the
+    // rules before any code depends on them. Rows are inserted as app_runtime (what production uses) unless a
+    // test needs the table owner to prove a trigger fires for every role.
+    const CONFIG_KEY = "a".repeat(64);
+    type JobInsert = Omit<typeof schema.jobs.$inferInsert, "organizationId">;
+
+    async function target(fx: Fx) {
+      return tenantDb({ organizationId: fx.orgId }, owner).transaction(async (t) => {
+        const [report] = await t.insert(schema.reports, { clientId: fx.clientId, templateId: fx.templateId, methodologyPromptId: fx.promptId, createdByUserId: fx.userId });
+        const [section] = await t.insert(schema.reportSections, { reportId: report.id, sectionKey: "summary", sectionType: "prose", position: 1 });
+        return { reportId: report.id, sectionId: section.id };
+      });
+    }
+    const genJob = (fx: Fx, tg: { reportId: string; sectionId: string }, over: Partial<JobInsert> = {}): JobInsert => ({
+      type: "generate_section", resourceType: "report", resourceId: tg.reportId, sectionId: tg.sectionId,
+      baseVersion: 0, replaceEdited: false, confirm: false, requestedByUserId: fx.userId, mode: "stub", configKey: CONFIG_KEY, ...over,
+    });
+    const insertAsApp = async (fx: Fx, row: JobInsert) => (await tenantDb({ organizationId: fx.orgId }, app).insert(schema.jobs, row))[0];
+    const asApp = (fx: Fx, stmt: ReturnType<typeof sql>) => asOrg(fx.orgId, (tx) => tx.execute(stmt));
+    const start = (fx: Fx, id: string) => asApp(fx, sql`update jobs set status = 'running', locked_at = now(), heartbeat_at = now() where id = ${id}`);
+    const finish = (fx: Fx, id: string, versionId = crypto.randomUUID()) =>
+      asApp(fx, sql`update jobs set status = 'succeeded', result_code = 'generated', result_version_id = ${versionId} where id = ${id}`);
+    const stateOf = async (id: string) => (await owner.execute(sql`select status, result_code, attempts, section_id from jobs where id = ${id}`)).rows[0] as { status: string; result_code: string | null; attempts: number; section_id: string };
+
+    it("the new columns are on the database the suite runs against, and the jobs table keeps row-level security", async () => {
+      const cols = await owner.execute(sql`select column_name from information_schema.columns where table_schema = 'public' and table_name = 'jobs'`);
+      const names = (cols.rows as { column_name: string }[]).map((r) => r.column_name);
+      for (const c of ["section_id", "base_version", "replace_edited", "confirm", "requested_by_user_id", "mode", "config_key", "heartbeat_at", "result_code", "failure_code", "result_version_id", "missing", "sensitive", "flags"]) {
+        expect(names, c).toContain(c);
+      }
+      const rls = await owner.execute(sql`select relrowsecurity from pg_class where relname = 'jobs' and relnamespace = 'public'::regnamespace`);
+      expect(rls.rows[0].relrowsecurity).toBe(true);
+    });
+
+    describe("cross-tenant isolation", () => {
+      it("org B cannot read, update or delete org A's job, and cannot enqueue against org A's report", async () => {
+        const tg = await target(A);
+        const job = await insertAsApp(A, genJob(A, tg));
+        expect(await tB.get(schema.jobs, job.id)).toBeUndefined();
+        expect(await tB.find(schema.jobs, { where: eq(schema.jobs.resourceId, tg.reportId), limit: 10 })).toHaveLength(0);
+        expect(await tA.get(schema.jobs, job.id)).toBeDefined();
+
+        // A raw, unfiltered update or delete as B finds no row (and delete has no privilege at all).
+        const upd = await asApp(B, sql`update jobs set status = 'running', heartbeat_at = now() where id = ${job.id}`);
+        expect(upd.rowCount).toBe(0);
+        expect((await stateOf(job.id)).status).toBe("queued");
+        await expectPgError(asApp(B, sql`delete from jobs where id = ${job.id}`), INSUFFICIENT_PRIVILEGE);
+
+        // Enqueue as B with A's ids: B's own tenant cannot see A's report or section.
+        await expectPgError(tB.insert(schema.jobs, genJob(B, tg)), FK_VIOLATION);
+        // The same insert naming A's organization from B's session: the insert trigger refuses it first (B cannot
+        // see A's section); a row with no such trigger (a generic job) shows row-level security refusing it.
+        await expectPgError(
+          asApp(B, sql`insert into jobs (organization_id, type, resource_type, resource_id, section_id, base_version, replace_edited, confirm, requested_by_user_id, mode, config_key)
+                       values (${A.orgId}, 'generate_section', 'report', ${tg.reportId}, ${tg.sectionId}, 0, false, false, ${A.userId}, 'stub', ${CONFIG_KEY})`),
+          FK_VIOLATION,
+        );
+        await expectPgError(asApp(B, sql`insert into jobs (organization_id, type) values (${A.orgId}, 'synthetic')`), INSUFFICIENT_PRIVILEGE);
+        // B's own report with A's person as the requester: the composite FK keeps people inside the practice.
+        const own = await target(B);
+        await expectPgError(tB.insert(schema.jobs, genJob(B, own, { requestedByUserId: A.userId })), FK_VIOLATION);
+        expect((await stateOf(job.id)).status).toBe("queued");
+      });
+
+      it("a job cannot name a section that belongs to another report of the same practice", async () => {
+        const one = await target(A);
+        const two = await target(A);
+        await expectPgError(tA.insert(schema.jobs, genJob(A, { reportId: one.reportId, sectionId: two.sectionId })), FK_VIOLATION);
+      });
+    });
+
+    describe("one active job per report (partial unique index)", () => {
+      it("refuses a second queued or running job for the same report, and allows a new one once the first is finished", async () => {
+        const tg = await target(A);
+        const first = await insertAsApp(A, genJob(A, tg));
+        await expectPgError(tA.insert(schema.jobs, genJob(A, tg)), UNIQUE_VIOLATION);
+        await start(A, first.id);
+        await expectPgError(tA.insert(schema.jobs, genJob(A, tg, { confirm: true })), UNIQUE_VIOLATION);
+        await finish(A, first.id);
+        const second = await insertAsApp(A, genJob(A, tg, { confirm: true }));
+        expect(second.status).toBe("queued");
+        // A failed job frees the report as well (a queued job whose runner never started can be closed directly).
+        await asApp(A, sql`update jobs set status = 'failed', result_code = 'failed', failure_code = 'interrupted' where id = ${second.id}`);
+        const third = await insertAsApp(A, genJob(A, tg));
+        expect(third.id).not.toBe(second.id);
+      });
+
+      it("does not couple different reports, or other job types", async () => {
+        const one = await target(A);
+        const two = await target(A);
+        await insertAsApp(A, genJob(A, one));
+        await insertAsApp(A, genJob(A, two));
+        // Generic jobs are outside the index: two on the same resource are fine.
+        await tA.insert(schema.jobs, { type: "synthetic", resourceType: "report", resourceId: one.reportId });
+        await tA.insert(schema.jobs, { type: "synthetic", resourceType: "report", resourceId: one.reportId });
+      });
+    });
+
+    describe("status transitions (trigger, for every role)", () => {
+      it("allows queued -> running -> succeeded and queued -> failed, and refuses every other move", async () => {
+        const tg = await target(A);
+        const job = await insertAsApp(A, genJob(A, tg));
+        // queued -> succeeded skips running; queued -> queued with a result is also not a move.
+        await expectPgError(asApp(A, sql`update jobs set status = 'succeeded', result_code = 'needs_confirmation_thin' where id = ${job.id}`), RESTRICT_VIOLATION);
+        await start(A, job.id);
+        await expectPgError(asApp(A, sql`update jobs set status = 'queued', heartbeat_at = null where id = ${job.id}`), RESTRICT_VIOLATION);
+        // running -> running (a heartbeat) is fine.
+        await asApp(A, sql`update jobs set heartbeat_at = now() where id = ${job.id}`);
+        await finish(A, job.id);
+        expect((await stateOf(job.id)).status).toBe("succeeded");
+
+        const other = await target(A);
+        const j2 = await insertAsApp(A, genJob(A, other));
+        await asApp(A, sql`update jobs set status = 'failed', result_code = 'failed', failure_code = 'access_ended' where id = ${j2.id}`);
+        expect((await stateOf(j2.id)).status).toBe("failed");
+      });
+
+      it("a finished job never changes, for the app and for the table owner", async () => {
+        for (const final of ["succeeded", "failed"] as const) {
+          const tg = await target(A);
+          const job = await insertAsApp(A, genJob(A, tg));
+          await start(A, job.id);
+          if (final === "succeeded") await finish(A, job.id);
+          else await asApp(A, sql`update jobs set status = 'failed', result_code = 'failed', failure_code = 'timeout' where id = ${job.id}`);
+          const before = await stateOf(job.id);
+          const attempts = [
+            sql`update jobs set status = 'running', heartbeat_at = now() where id = ${job.id}`,
+            sql`update jobs set status = 'queued' where id = ${job.id}`,
+            sql`update jobs set attempts = attempts + 1 where id = ${job.id}`,
+            sql`update jobs set result_code = 'failed' where id = ${job.id}`,
+            sql`update jobs set sensitive = true where id = ${job.id}`,
+          ];
+          for (const stmt of attempts) {
+            await expectPgError(asApp(A, stmt), RESTRICT_VIOLATION);
+            await expectPgError(owner.execute(stmt), RESTRICT_VIOLATION);
+          }
+          expect(await stateOf(job.id)).toEqual(before);
+        }
+      });
+
+      it("the request columns and the organization never change once the row exists (table owner included)", async () => {
+        const tg = await target(A);
+        const job = await insertAsApp(A, genJob(A, tg));
+        const tg2 = await target(A);
+        const [colleague] = await owner.insert(schema.users).values({ organizationId: A.orgId, email: `jobs-${crypto.randomUUID()}@example.test`, displayName: "Synthetic Colleague", role: "associate" }).returning();
+        const moves = [
+          sql`update jobs set section_id = ${tg2.sectionId} where id = ${job.id}`,
+          sql`update jobs set resource_id = ${tg2.reportId} where id = ${job.id}`,
+          sql`update jobs set resource_type = 'client' where id = ${job.id}`,
+          sql`update jobs set type = 'synthetic' where id = ${job.id}`,
+          sql`update jobs set base_version = 5 where id = ${job.id}`,
+          sql`update jobs set replace_edited = true where id = ${job.id}`,
+          sql`update jobs set confirm = true where id = ${job.id}`,
+          sql`update jobs set requested_by_user_id = ${colleague.id} where id = ${job.id}`,
+          sql`update jobs set mode = 'real' where id = ${job.id}`,
+          sql`update jobs set config_key = ${"b".repeat(64)} where id = ${job.id}`,
+        ];
+        for (const stmt of moves) await expectPgError(owner.execute(stmt), RESTRICT_VIOLATION);
+        await expectPgError(owner.execute(sql`update jobs set organization_id = ${B.orgId} where id = ${job.id}`), RESTRICT_VIOLATION);
+        expect((await stateOf(job.id)).section_id).toBe(tg.sectionId);
+      });
+
+      it("a generation job is born queued, never finished", async () => {
+        const tg = await target(A);
+        await expectPgError(tA.insert(schema.jobs, genJob(A, tg, { status: "succeeded", resultCode: "needs_confirmation_thin" })), RESTRICT_VIOLATION);
+        await expectPgError(tA.insert(schema.jobs, genJob(A, tg, { status: "running", heartbeatAt: new Date() })), RESTRICT_VIOLATION);
+      });
+    });
+
+    describe("column grants for app_runtime", () => {
+      it("has no DELETE and no table-wide UPDATE on jobs, and no rights over the identity, request, payload or last_error columns", async () => {
+        const priv = await owner.execute(sql`select has_table_privilege(${APP_ROLE}, 'jobs', 'DELETE') as d, has_table_privilege(${APP_ROLE}, 'jobs', 'UPDATE') as u,
+                                                    has_table_privilege(${APP_ROLE}, 'jobs', 'SELECT') as s, has_table_privilege(${APP_ROLE}, 'jobs', 'INSERT') as i`);
+        expect(priv.rows[0]).toEqual({ d: false, u: false, s: true, i: true });
+        const column = async (c: string) => (await owner.execute(sql`select has_column_privilege(${APP_ROLE}, 'jobs', ${c}, 'UPDATE') as ok`)).rows[0].ok as boolean;
+        for (const c of ["organization_id", "id", "type", "resource_type", "resource_id", "requested_by_user_id", "section_id", "base_version", "replace_edited", "confirm", "mode", "config_key", "payload", "last_error", "run_at", "created_at"]) {
+          expect(await column(c), c).toBe(false);
+        }
+        for (const c of ["status", "attempts", "locked_at", "heartbeat_at", "result_code", "failure_code", "result_version_id", "missing", "sensitive", "flags", "updated_at"]) {
+          expect(await column(c), c).toBe(true);
+        }
+      });
+
+      it("refuses an actual update of those columns and an actual delete, even on the app's own row", async () => {
+        const tg = await target(A);
+        const job = await insertAsApp(A, genJob(A, tg));
+        const tg2 = await target(A);
+        for (const stmt of [
+          sql`update jobs set organization_id = ${B.orgId} where id = ${job.id}`,
+          sql`update jobs set resource_id = ${tg2.reportId} where id = ${job.id}`,
+          sql`update jobs set requested_by_user_id = ${A.userId} where id = ${job.id}`,
+          sql`update jobs set payload = '{"x":1}'::jsonb where id = ${job.id}`,
+          sql`update jobs set last_error = 'free text' where id = ${job.id}`,
+          sql`update jobs set config_key = ${"c".repeat(64)} where id = ${job.id}`,
+        ]) {
+          await expectPgError(asApp(A, stmt), INSUFFICIENT_PRIVILEGE);
+        }
+        await expectPgError(asApp(A, sql`delete from jobs where id = ${job.id}`), INSUFFICIENT_PRIVILEGE);
+        await expectPgError(asApp(A, sql`truncate jobs`), INSUFFICIENT_PRIVILEGE);
+        expect((await stateOf(job.id)).status).toBe("queued");
+      });
+    });
+
+    describe("CHECK constraints", () => {
+      it("no free text in a generation job: a payload other than {} or any last_error is refused", async () => {
+        const tg = await target(A);
+        await expectPgError(tA.insert(schema.jobs, genJob(A, tg, { payload: { note: "free text" } })), CHECK_VIOLATION);
+        await expectPgError(tA.insert(schema.jobs, genJob(A, tg, { lastError: "boom" })), CHECK_VIOLATION);
+        // The table owner is bound by the CHECKs too (a script cannot slip text in either).
+        await expectPgError(
+          owner.execute(sql`insert into jobs (organization_id, type, resource_type, resource_id, section_id, base_version, replace_edited, confirm, requested_by_user_id, mode, config_key, last_error)
+                            values (${A.orgId}, 'generate_section', 'report', ${tg.reportId}, ${tg.sectionId}, 0, false, false, ${A.userId}, 'stub', ${CONFIG_KEY}, 'boom')`),
+          CHECK_VIOLATION,
+        );
+        expect(await tA.find(schema.jobs, { where: eq(schema.jobs.resourceId, tg.reportId), limit: 5 })).toHaveLength(0);
+      });
+
+      it("the request must be complete and well-formed", async () => {
+        const tg = await target(A);
+        await expectPgError(tA.insert(schema.jobs, genJob(A, tg, { requestedByUserId: null })), CHECK_VIOLATION);
+        await expectPgError(tA.insert(schema.jobs, genJob(A, tg, { configKey: null })), CHECK_VIOLATION);
+        await expectPgError(tA.insert(schema.jobs, genJob(A, tg, { mode: null })), CHECK_VIOLATION);
+        await expectPgError(tA.insert(schema.jobs, genJob(A, tg, { baseVersion: null })), CHECK_VIOLATION);
+        await expectPgError(tA.insert(schema.jobs, genJob(A, tg, { confirm: null })), CHECK_VIOLATION);
+        await expectPgError(tA.insert(schema.jobs, genJob(A, tg, { resourceType: "client" })), CHECK_VIOLATION);
+        await expectPgError(tA.insert(schema.jobs, genJob(A, tg, { baseVersion: -1 })), CHECK_VIOLATION);
+        await expectPgError(tA.insert(schema.jobs, genJob(A, tg, { configKey: "abc" })), CHECK_VIOLATION);
+        await expectPgError(tA.insert(schema.jobs, genJob(A, tg, { configKey: "A".repeat(64) })), CHECK_VIOLATION); // upper case is not a SHA-256 hex digest
+        await expectPgError(tA.insert(schema.jobs, genJob(A, tg, { mode: "cloud" as "real" })), CHECK_VIOLATION);
+        await expectPgError(tA.insert(schema.jobs, genJob(A, tg, { sectionId: null })), FK_VIOLATION); // the insert trigger needs a real section first
+      });
+
+      it("a result must match the status, and every code and list comes from its closed list", async () => {
+        const tg = await target(A);
+        // A queued job carries no result.
+        await expectPgError(tA.insert(schema.jobs, genJob(A, tg, { resultCode: "generated" })), CHECK_VIOLATION);
+        await expectPgError(tA.insert(schema.jobs, genJob(A, tg, { failureCode: "timeout" })), CHECK_VIOLATION);
+        await expectPgError(tA.insert(schema.jobs, genJob(A, tg, { flags: ["insufficient_input"] })), CHECK_VIOLATION);
+
+        const job = await insertAsApp(A, genJob(A, tg));
+        // running needs its lease clock
+        await expectPgError(asApp(A, sql`update jobs set status = 'running' where id = ${job.id}`), CHECK_VIOLATION);
+        await start(A, job.id);
+        const bad = [
+          sql`update jobs set status = 'succeeded', result_code = 'generated' where id = ${job.id}`, // generated needs a version
+          sql`update jobs set status = 'succeeded', result_code = 'needs_confirmation_thin', result_version_id = ${crypto.randomUUID()} where id = ${job.id}`, // only generated has one
+          sql`update jobs set status = 'succeeded', result_code = 'failed' where id = ${job.id}`,
+          sql`update jobs set status = 'succeeded', result_code = 'maybe' where id = ${job.id}`,
+          sql`update jobs set status = 'succeeded', result_code = 'needs_confirmation_thin', failure_code = 'timeout' where id = ${job.id}`,
+          sql`update jobs set status = 'succeeded', result_code = 'needs_confirmation_thin', missing = array['observations', 'diagnosis'] where id = ${job.id}`,
+          sql`update jobs set status = 'succeeded', result_code = 'needs_confirmation_thin', missing = array['observations', null] where id = ${job.id}`,
+          sql`update jobs set status = 'succeeded', result_code = 'needs_confirmation_thin', flags = array['made_up_flag'] where id = ${job.id}`,
+          sql`update jobs set status = 'failed', result_code = 'failed' where id = ${job.id}`, // failed needs a code
+          sql`update jobs set status = 'failed', result_code = 'failed', failure_code = 'because I said so' where id = ${job.id}`,
+          sql`update jobs set status = 'failed', result_code = 'generated', failure_code = 'timeout' where id = ${job.id}`,
+        ];
+        for (const stmt of bad) await expectPgError(asApp(A, stmt), CHECK_VIOLATION);
+        expect((await stateOf(job.id)).status).toBe("running");
+
+        // The good shapes: thin notes end succeeded with a closed missing list, sensitive and flags.
+        await asApp(A, sql`update jobs set status = 'succeeded', result_code = 'needs_confirmation_thin', missing = array['observations', 'quotes'], sensitive = true, flags = array['insufficient_input'] where id = ${job.id}`);
+        const [row] = await owner.select().from(schema.jobs).where(eq(schema.jobs.id, job.id));
+        expect(row).toMatchObject({ status: "succeeded", resultCode: "needs_confirmation_thin", missing: ["observations", "quotes"], sensitive: true, flags: ["insufficient_input"], lastError: null, payload: {} });
+      });
+
+      it("every closed failure code is accepted, including the three only a job can have", async () => {
+        for (const code of schema.JOB_FAILURE_CODES) {
+          const tg = await target(A);
+          const job = await insertAsApp(A, genJob(A, tg));
+          await asApp(A, sql`update jobs set status = 'failed', result_code = 'failed', failure_code = ${code} where id = ${job.id}`);
+          expect((await stateOf(job.id)).status).toBe("failed");
+        }
+      });
+    });
+
+    describe("generic jobs and the previous deploy", () => {
+      it("a bare generic job row (what code from before this migration inserts) still works and stays unconstrained", async () => {
+        const r = await asApp(A, sql`insert into jobs (organization_id, type) values (${A.orgId}, 'synthetic') returning id, status, section_id, requested_by_user_id, config_key, payload`);
+        expect(r.rows[0]).toMatchObject({ status: "queued", section_id: null, requested_by_user_id: null, config_key: null, payload: {} });
+        const id = r.rows[0].id as string;
+        // A generic job may carry a payload and a last_error (the CHECKs are for generate_section only), and moves along the same status path.
+        await owner.execute(sql`update jobs set payload = '{"ids":[1]}'::jsonb, last_error = 'code only' where id = ${id}`);
+        await asApp(A, sql`update jobs set status = 'running', locked_at = now() where id = ${id}`);
+        await asApp(A, sql`update jobs set status = 'succeeded' where id = ${id}`);
+        expect((await stateOf(id)).status).toBe("succeeded");
+      });
+
+      it("the read_limit_counters key list accepts generation_poll and still refuses an unknown key", async () => {
+        const hit = await tenantDb({ organizationId: A.orgId }, app).transaction((t) => t.countRead(A.userId, "generation_poll", 5));
+        expect(hit.count).toBe(1);
+        await expectPgError(
+          owner.execute(sql`insert into read_limit_counters (organization_id, user_id, key, window_start, count) values (${A.orgId}, ${A.userId}, 'bogus_key', now(), 1)`),
+          CHECK_VIOLATION,
+        );
+      });
+    });
+
+    describe("hard deletion", () => {
+      it("purge_client() still deletes every job of a purged client's reports, finished or not, while the app role cannot", async () => {
+        const victim = await seedClientSubtree(A.orgId, A.userId, A.templateId, A.promptId, "purge-jobs");
+        const tg = { reportId: victim.reportId, sectionId: victim.sectionId };
+        const done = await insertAsApp(A, genJob(A, tg));
+        await start(A, done.id);
+        await finish(A, done.id);
+        const live = await insertAsApp(A, genJob(A, tg, { confirm: true }));
+        const count = async () => Number((await owner.execute(sql`select count(*)::int as n from jobs where resource_id = ${victim.reportId}`)).rows[0].n);
+        expect(await count()).toBe(3); // the fixture's generic job, the finished one and the queued one
+
+        await expectPgError(asApp(A, sql`delete from jobs where resource_id = ${victim.reportId}`), INSUFFICIENT_PRIVILEGE);
+        const result = await tA.purgeClient(victim.clientId);
+        expect(result.jobs).toBe(3);
+        expect(await count()).toBe(0);
+        expect(Number((await owner.execute(sql`select count(*)::int as n from jobs where id = ${live.id}`)).rows[0].n)).toBe(0);
+        // Another practice's jobs are untouched.
+        expect(Number((await owner.execute(sql`select count(*)::int as n from jobs where organization_id = ${B.orgId}`)).rows[0].n)).toBeGreaterThan(0);
+      });
+    });
+  });
+
   describe("methodology prompt loader (audit 14 item 4)", () => {
     // The loader reads through tenantDb on the app_runtime login, as production does. Contents here
     // are synthetic stand-ins; the practice owner's methodology text is in no fixture.

@@ -1,6 +1,6 @@
 # Async report generation: design (plan only, nothing built)
 
-Status: **approved as a plan by Sam, 2026-12-29, with the planner's defaults for the open questions.** No code, migration or schema change exists yet. Each slice below is its own PR. Written by the backend-builder (planning pass), checked against the repo by the supervising agent; the AWS and runtime facts marked "not verified" are still open.
+Status: **approved as a plan by Sam, 2026-12-29, with the planner's defaults for the open questions.** Slice 1 (this plan) is done; **slice 2 (migration 0021, the `jobs` schema, grants, trigger and the `generation_poll` read-limit key) is in review on `feat/jobs-async-migration`, applied to the scratch `test` branch only, not to `dev`.** Slices 3 to 7 are not built: no data layer, runner, route, flag or UI exists. Each slice below is its own PR. Written by the backend-builder (planning pass), checked against the repo by the supervising agent; the AWS and runtime facts marked "not verified" are still open.
 
 ## 1. Why, and the verdict
 

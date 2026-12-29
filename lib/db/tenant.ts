@@ -37,8 +37,9 @@ export const MAX_PAGE_SIZE = 200;
 export const SOFT_DELETE_TABLES = [s.users, s.clients, s.clientAssignments, s.clientHistory, s.reportTemplates, s.reports, s.ragDocuments] as const;
 export const UPDATABLE_TABLES = [...SOFT_DELETE_TABLES, s.reportSections, s.jobs, s.invitations, s.reportNotes] as const;
 export const INSERT_ONLY_TABLES = [s.methodologyPrompts, s.reportVersions, s.auditLog] as const;
-// Derived / regenerable data the app may hard-delete (re-indexing replaces chunks).
-export const DERIVED_DELETABLE_TABLES = [s.ragDocuments, s.ragChunks, s.ragEmbeddings, s.jobs, s.reportNotes] as const;
+// Derived / regenerable data the app may hard-delete (re-indexing replaces chunks). Not `jobs`: migration 0021
+// revoked DELETE on it from app_runtime; only purge_client() deletes jobs.
+export const DERIVED_DELETABLE_TABLES = [s.ragDocuments, s.ragChunks, s.ragEmbeddings, s.reportNotes] as const;
 // Written only by countRead() below (one atomic upsert), never by the generic helpers.
 export const COUNTER_TABLES = [s.readLimitCounters] as const;
 export const TENANT_TABLES = [
@@ -247,7 +248,7 @@ export function tenantDb(ctx: TenantContext, db: Db = getDb()) {
         );
       },
 
-      /** Hard delete of derived/regenerable rows only (RAG index, jobs). `where` is required. */
+      /** Hard delete of derived/regenerable rows only (RAG index, report notes). `where` is required. */
       deleteDerived<T extends DerivedDeletableTable>(table: T, where: SQL): TenantQuery<Row<T>[]> {
         return run(
           (e) =>
