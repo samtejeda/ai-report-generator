@@ -118,6 +118,8 @@ describe("tenantDb: type-level guards", () => {
       t.deleteDerived(schema.clients, sql`true`);
       // @ts-expect-error report_versions cannot be hard-deleted by the app
       t.deleteDerived(schema.reportVersions, sql`true`);
+      // @ts-expect-error jobs cannot be hard-deleted by the app (migration 0021 revoked DELETE; only purge_client() deletes them)
+      t.deleteDerived(schema.jobs, sql`true`);
       // @ts-expect-error report_sections has no deleted_at
       t.softDelete(schema.reportSections, ID);
       // @ts-expect-error organization_id is injected, not supplied
