@@ -136,30 +136,31 @@ export async function runSignedIn(io) {
   /** Learn a jar's values: from here on they are masked. */
   const learn = (/** @type {Map<string,string>} */ jar) => mask.add(...jar.values());
 
-  function record(id, method, path, expect, observed, bodyOk = true) {
+  /** `shown` is what the log line prints instead of the path (a made-up UUID would be masked to `***` as a token-like string). */
+  function record(id, method, path, expect, observed, bodyOk = true, shown = path) {
     const verdict = matchExpectation(expect, observed);
     const ok = verdict.ok && bodyOk;
     const reason = verdict.ok ? (bodyOk ? undefined : "body_mismatch") : verdict.reason;
     const answer = observed.status === null ? "no response" : String(observed.status);
     log(
       ok
-        ? `PASS ${id} ${method} ${path} -> ${answer}`
-        : `FAIL ${id} ${method} ${path} -> ${answer} (expected ${describeExpectation(expect)}) [${reason}]`,
+        ? `PASS ${id} ${method} ${shown} -> ${answer}`
+        : `FAIL ${id} ${method} ${shown} -> ${answer} (expected ${describeExpectation(expect)}) [${reason}]`,
     );
     results.push({ id, ok, reason });
     return ok;
   }
 
-  function skip(id, method, path, expect) {
-    log(`FAIL ${id} ${method} ${path} -> not sent (expected ${describeExpectation(expect)}) [skipped_after_failure]`);
+  function skip(id, method, path, expect, shown = path) {
+    log(`FAIL ${id} ${method} ${shown} -> not sent (expected ${describeExpectation(expect)}) [skipped_after_failure]`);
     results.push({ id, ok: false, reason: "skipped_after_failure" });
   }
 
   /** Runs a step unless an earlier one it needs failed, or the server died (the missing results are a count failure). */
-  async function step(id, method, path, expect, needs, run) {
+  async function step(id, method, path, expect, needs, run, shown = path) {
     if (!isAlive()) return false;
     if (!needs) {
-      skip(id, method, path, expect);
+      skip(id, method, path, expect, shown);
       return false;
     }
     return run();
@@ -227,19 +228,21 @@ export async function runSignedIn(io) {
   // s11: the async-generation status route, signed in, for a report that does not exist: the fixed 404 of the real handler
   // (guard, session, role, tenant read all ran). Works with GENERATION_ASYNC on or off.
   const statusPath = `/api/reports/${GENERATION_PROBE_ID}/generation`;
+  const STATUS_SHOWN = "/api/reports/<made-up id>/generation";
   await step("s11", "GET", statusPath, { status: 404 }, s04, async () => {
     const r = await send({ method: "GET", path: statusPath, jar });
-    return record("s11", "GET", statusPath, { status: 404 }, r, isNotFoundAnswer(r.text));
-  });
+    return record("s11", "GET", statusPath, { status: 404 }, r, isNotFoundAnswer(r.text), STATUS_SHOWN);
+  }, STATUS_SHOWN);
 
   // s12: the generate route, signed in, for a report that does not exist: 404 through the whole route (own origin, session,
   // role, the flag branch of the running server, the data layer), whichever way GENERATION_ASYNC is set. Nothing is
   // created: the report is not visible, so no job, no model call and no audit row of a start.
   const generatePath = `/api/reports/${GENERATION_PROBE_ID}/sections/${GENERATION_PROBE_ID}/generate`;
+  const GENERATE_SHOWN = "/api/reports/<made-up id>/sections/<made-up id>/generate";
   await step("s12", "POST", generatePath, { status: 404 }, s04, async () => {
     const r = await send({ method: "POST", path: generatePath, jar, body: {} });
-    return record("s12", "POST", generatePath, { status: 404 }, r, isNotFoundAnswer(r.text));
-  });
+    return record("s12", "POST", generatePath, { status: 404 }, r, isNotFoundAnswer(r.text), GENERATE_SHOWN);
+  }, GENERATE_SHOWN);
 
   // s07: sign out.
   await step("s07", "POST", SIGN_OUT_PATH, { status: 200 }, s04, async () => {

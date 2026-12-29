@@ -199,7 +199,7 @@ export function makeHops(rng = Math.random) {
 
 /**
  * @typedef {{
- *   id: string, group: "read" | "write", method: "GET" | "POST", path: string,
+ *   id: string, group: "read" | "write", method: "GET" | "POST", path: string, label?: string,
  *   headers?: Record<string, string>, body?: string, expect: Expectation, note: string
  * }} Check
  */
@@ -234,7 +234,7 @@ export function buildManifest(ctx) {
     { id: "d3", group: "read", method: "GET", path: "/api/clients", expect: { status: 401 }, note: "no cookie is refused" },
     { id: "d4", group: "read", method: "GET", path: "/login", expect: { status: 200 }, note: "public page renders" },
     { id: "d5", group: "read", method: "GET", path: "/account", expect: { status: 307, location: "/login" }, note: "no cookie goes to sign-in" },
-    { id: "d6", group: "read", method: "GET", path: `/api/reports/${GENERATION_PROBE_ID}/generation`, expect: { status: 401 }, note: "async generation status: no cookie is refused" },
+    { id: "d6", group: "read", method: "GET", path: `/api/reports/${GENERATION_PROBE_ID}/generation`, label: "/api/reports/<made-up id>/generation", expect: { status: 401 }, note: "async generation status: no cookie is refused" },
     // (a) wrong password, made-up address
     {
       id: "a1", group: "write", method: "POST", path: SIGN_IN_PATH, headers: { ...json, ...post(hops.wrongPassword) },

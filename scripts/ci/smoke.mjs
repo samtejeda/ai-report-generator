@@ -96,8 +96,8 @@ export async function runChecks({ base, checks, fetchImpl = fetch, log, isAlive 
     const answer = observed.status === null ? "no response" : String(observed.status);
     log(
       verdict.ok
-        ? `PASS ${check.id} ${check.method} ${check.path} -> ${answer}`
-        : `FAIL ${check.id} ${check.method} ${check.path} -> ${answer} (expected ${describeExpectation(check.expect)}) [${verdict.reason}]`,
+        ? `PASS ${check.id} ${check.method} ${check.label ?? check.path} -> ${answer}`
+        : `FAIL ${check.id} ${check.method} ${check.label ?? check.path} -> ${answer} (expected ${describeExpectation(check.expect)}) [${verdict.reason}]`,
     );
     results.push({ id: check.id, ok: verdict.ok, reason: verdict.reason });
   }

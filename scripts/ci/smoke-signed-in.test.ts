@@ -188,6 +188,17 @@ describe("what a failure prints", () => {
     expect(t.lines.find((l) => l.startsWith("FAIL"))).toBe("FAIL s06 GET /api/clients -> 500 (expected 200) [server_error]");
   });
 
+  it("prints the made-up report id as a fixed label, never the id (the masker would turn the path into ***)", async () => {
+    const t = setup();
+    await t.run();
+    expect(t.lines).toContain("PASS s11 GET /api/reports/<made-up id>/generation -> 404");
+    expect(t.lines).toContain("PASS s12 POST /api/reports/<made-up id>/sections/<made-up id>/generate -> 404");
+    expect(t.lines.join("\n")).not.toContain("00000000-0000-4000");
+    const failed = setup("generation_status_200");
+    await failed.run();
+    expect(failed.lines.find((l) => l.startsWith("FAIL s11"))).toBe("FAIL s11 GET /api/reports/<made-up id>/generation -> 200 (expected 404) [unexpected_status]");
+  });
+
   it("shows no body, cookie, code, password, secret or backup code, in a green run or in every red one", async () => {
     const mutations: (Break | undefined)[] = [undefined, "sign_in_refused", "password_only_accepted", "enable_bad_body", "verify_refused", "account_without_owner_text", "clients_500", "clients_not_empty", "generation_status_200", "generate_500", "sign_out_does_not_revoke", "stale_page_shows_owner", "stale_page_no_redirect"];
     for (const m of mutations) {
