@@ -19,6 +19,9 @@ const schema = z.object({
   DATABASE_URL: postgresUrl,
   INFERENCE_MODE: z.enum(["stub", "real"]).default("stub"),
   OLLAMA_BASE_URL: z.url().default("http://localhost:11434/v1"),
+  // "on": POST .../generate enqueues a job and answers 202, the work runs after the response (docs/ASYNC-GENERATION.md).
+  // "off" (default, also when unset): the sync route, unchanged. Flipping it is a restart; rollback is setting it to "off".
+  GENERATION_ASYNC: z.enum(["on", "off"]).default("off"),
 });
 
 export type Env = z.infer<typeof schema>;
