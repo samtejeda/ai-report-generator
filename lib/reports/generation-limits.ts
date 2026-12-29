@@ -24,6 +24,11 @@ export const REAL_BUDGET_MS = 270_000;
 /** The route's `maxDuration` (a literal in the route file, kept equal by a test). */
 export const GENERATION_ROUTE_MAX_SECONDS = 300;
 export const GENERATION_LEASE_SECONDS = 360;
+/**
+ * How often the async runner refreshes its job's lease clock while a run is going on (docs/ASYNC-GENERATION.md,
+ * section 2), so the job reclaim of lib/db/generation-jobs.ts never closes a live run. Well under the lease.
+ */
+export const JOB_HEARTBEAT_INTERVAL_MS = 30_000;
 
 /** Live `generating` reports one practice may have at once, so one tenant cannot queue up its own box. */
 export const MAX_CONCURRENT_GENERATIONS = 2;

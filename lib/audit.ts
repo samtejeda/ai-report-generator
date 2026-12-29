@@ -96,11 +96,16 @@ export type AuditAction = (typeof AUDIT_ACTIONS)[number];
 
 // `previous_role` is a role name (owner, associate, admin) and nothing else: it cannot carry PHI.
 // `fields` names which client columns a write touched, from the closed list below and nothing else.
-export const AUDIT_METADATA_KEYS = ["reason", "ip", "method", "role", "previous_role", "fields", "mode", "model", "input_tokens", "output_tokens", "latency_ms", "format", "flags", "missing", "from_status", "length"] as const;
+export const AUDIT_METADATA_KEYS = ["reason", "ip", "method", "role", "previous_role", "fields", "mode", "model", "input_tokens", "output_tokens", "latency_ms", "format", "flags", "missing", "from_status", "length", "job_id"] as const;
 /** Column names only (never values). A `fields` value outside this list is rejected, so it cannot carry PHI. */
 export const AUDIT_CLIENT_FIELDS = ["display_name", "date_of_birth", "grade_level", "external_id"] as const;
-/** Why a generation failed: a code, never text from the model or the transport. */
-export const AUDIT_GENERATION_FAILURES = ["unreachable", "timeout", "bad_response", "invalid_output", "invalid_config", "not_implemented", "stale", "internal"] as const;
+/**
+ * Why a generation failed: a code, never text from the model or the transport. The last three are the codes only
+ * an async generation job can have (docs/ASYNC-GENERATION.md): the practice's endpoint or models changed since the
+ * request, the person's access ended before the run, and a run that was abandoned. lib/db/jobs-schema.test.ts keeps
+ * this list equal to the `jobs.failure_code` list.
+ */
+export const AUDIT_GENERATION_FAILURES = ["unreachable", "timeout", "bad_response", "invalid_output", "invalid_config", "not_implemented", "stale", "internal", "config_changed", "access_ended", "interrupted"] as const;
 /**
  * The section flags a generation can carry (a `flags` value is a comma list of these, nothing else) and
  * the field categories the filter pass can say the notes lack (a `missing` value, the same way). Both are
@@ -158,6 +163,8 @@ export function buildAuditRow(event: AuditEvent) {
     }
     if (key === "from_status" && !(AUDIT_GENERATION_FROM_STATUSES as readonly unknown[]).includes(value)) throw new Error("audit metadata value for from_status is not a known report status");
     if (key === "format" && !(AUDIT_EXPORT_FORMATS as readonly unknown[]).includes(value)) throw new Error("audit metadata value for format is not a known export format");
+    // The id of the generation job that wrote the row (async generation): a UUID and nothing else.
+    if (key === "job_id" && !(kind === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value as string))) throw new Error("audit metadata value for job_id is not an id");
     if (key === "model" && !(kind === "string" && MODEL_TAG.test(value as string))) throw new Error("audit metadata value for model is not a model tag");
     if ((key === "input_tokens" || key === "output_tokens" || key === "latency_ms" || key === "length") && !(kind === "number" && Number.isInteger(value) && (value as number) >= 0 && (value as number) <= 1e9)) {
       throw new Error(`audit metadata value for ${key} must be a non-negative whole number`);

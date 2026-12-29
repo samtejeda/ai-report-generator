@@ -1,7 +1,7 @@
 import { InferenceError, runInference } from "@/lib/ai/inference";
 import { audit } from "@/lib/audit";
 import type { SessionContext } from "@/lib/auth/session";
-import { claimGeneration, failGeneration, finishGeneration } from "@/lib/db/report-generate";
+import { claimGeneration, failGeneration, finishGeneration, type FromStatus } from "@/lib/db/report-generate";
 import { getEnv } from "@/lib/env";
 import { generatedTextSchema } from "./content";
 import { GENERATION_CALL_TIMEOUT_MS } from "./generation-limits";
@@ -44,12 +44,34 @@ export async function generateSection(session: SessionContext, ids: { reportId: 
     return { ok: false, kind: claim.reason === "not_generatable" ? "conflict" : claim.reason };
   }
 
+  const done = await completeStubGeneration(session, ids, claim);
+  if (done.ok) return { ok: true, section: done.section };
+  return done;
+}
+
+/** What a finished stub run reports: the sync answer plus the version row it wrote (the async job records it). */
+export type StubRunOutcome = { ok: true; section: { id: string; version: number; editType: "ai_generated" | "ai_regenerated_section"; text: string }; versionId: string } | { ok: false; kind: "conflict" } | { ok: false; kind: "failed"; reason: GenerationFailure };
+
+/**
+ * Everything after the claim: the one fixed call, the check of what came back, the store and the audit row. Shared
+ * by the sync route (above) and the async runner (lib/reports/generation-runner.ts). The report must already be
+ * claimed (`generating`, from `claimed.fromStatus`). It never throws: whatever goes wrong ends the report back
+ * where it was claimed from and comes out as a code. `jobId` is the async job this run belongs to; it is written to
+ * the audit rows and nowhere else.
+ */
+export async function completeStubGeneration(
+  session: SessionContext,
+  ids: { reportId: string; sectionId: string; baseVersion: number },
+  claimed: { baseUrl: string; models: { stub?: string; filter?: string; worker?: string }; fromStatus: FromStatus },
+  options: { jobId?: string } = {},
+): Promise<StubRunOutcome> {
   const actor = { organizationId: session.organizationId, actorUserId: session.userId };
+  const jobMeta: Record<string, string> = options.jobId ? { job_id: options.jobId } : {};
   let known: { model?: string; latencyMs?: number } = {};
 
-  const fail = async (reason: GenerationFailure): Promise<GenerateOutcome> => {
+  const fail = async (reason: GenerationFailure): Promise<StubRunOutcome> => {
     try {
-      await failGeneration(session, { reportId: ids.reportId, reason, mode: "stub", ...known });
+      await failGeneration(session, { reportId: ids.reportId, reason, mode: "stub", ...known, ...(options.jobId ? { jobId: options.jobId } : {}) });
     } catch {
       // Nothing more can be done here; the lease frees the report. Code only, no payload.
       console.error(JSON.stringify({ event: "generation_fail_write_failed", reason }));
@@ -60,7 +82,7 @@ export async function generateSection(session: SessionContext, ids: { reportId: 
   try {
     let result;
     try {
-      result = await runInference({ mode: "stub", endpoint: claim.baseUrl, models: claim.models, timeoutMs: GENERATION_CALL_TIMEOUT_MS });
+      result = await runInference({ mode: "stub", endpoint: claimed.baseUrl, models: claimed.models, timeoutMs: GENERATION_CALL_TIMEOUT_MS });
     } catch (error) {
       return await fail(error instanceof InferenceError ? error.code : "internal");
     }
@@ -94,14 +116,15 @@ export async function generateSection(session: SessionContext, ids: { reportId: 
       metadata: {
         role: session.role,
         mode: "stub",
-        from_status: claim.fromStatus,
+        from_status: claimed.fromStatus,
         model: metadata.data.model,
         latency_ms: metadata.data.latencyMs,
         ...(metadata.data.inputTokens !== null ? { input_tokens: metadata.data.inputTokens } : {}),
         ...(metadata.data.outputTokens !== null ? { output_tokens: metadata.data.outputTokens } : {}),
+        ...jobMeta,
       },
     });
-    return { ok: true, section: { id: ids.sectionId, version: finished.version, editType: finished.editType, text: text.data } };
+    return { ok: true, section: { id: ids.sectionId, version: finished.version, editType: finished.editType, text: text.data }, versionId: finished.versionId };
   } catch {
     return await fail("internal");
   }

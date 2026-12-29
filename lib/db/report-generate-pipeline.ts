@@ -205,10 +205,10 @@ export async function claimAtProceed(session: SessionContext, input: GenerateTar
 }
 
 /** One audit row, for a failure before the claim: nothing was generating, so there is no status to undo. Code only. */
-export async function recordFailure(session: SessionContext, input: { reportId: string; reason: GenerationFailure; fromStatus?: FromStatus }, db?: Db): Promise<void> {
+export async function recordFailure(session: SessionContext, input: { reportId: string; reason: GenerationFailure; fromStatus?: FromStatus; jobId?: string }, db?: Db): Promise<void> {
   assertWriter(session);
   await tenantDb({ organizationId: session.organizationId }, db).insert(auditLog, {
-    ...buildAuditRow({ action: "report.generation_failed", resourceType: "report", resourceId: input.reportId, outcome: "failure", metadata: { reason: input.reason, role: session.role, mode: "real", ...fromStatusMeta(input.fromStatus) } }),
+    ...buildAuditRow({ action: "report.generation_failed", resourceType: "report", resourceId: input.reportId, outcome: "failure", metadata: { reason: input.reason, role: session.role, mode: "real", ...(input.jobId ? { job_id: input.jobId } : {}), ...fromStatusMeta(input.fromStatus) } }),
     actorUserId: session.userId,
     requestId: null,
   });
