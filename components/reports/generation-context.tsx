@@ -1,6 +1,9 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useRouter } from "next/navigation";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, useTransition, type ReactNode } from "react";
+import { nextStep, type Run } from "@/lib/reports/generate-flow";
+import { GenerationJobWatcher, type JobState } from "@/lib/reports/generation-job";
 import { createNotesPorts } from "@/lib/reports/notes-call";
 import { NotesAutosave, type NotesView } from "@/lib/reports/notes-autosave";
 
@@ -21,6 +24,15 @@ import { NotesAutosave, type NotesView } from "@/lib/reports/notes-autosave";
 // again if nothing is typed, so another browser's newer notes are not overwritten later. Switching
 // to another browser tab or window changes nothing (no visibility, blur or focus listener here):
 // a psychologist copies notes in from another tab. A reload reads the stored notes back.
+//
+// ASYNC GENERATION (the server runs with GENERATION_ASYNC=on; the page cannot know, so it handles
+// both answers). A 202 hands the queued job to `beginJob`; the watcher (lib/reports/generation-job.ts)
+// polls GET /api/reports/{id}/generation until it ends. While a job is queued or running `running`
+// is true, so every Generate and Regenerate button on the page is disabled, saving and finalizing are
+// paused (as for a synchronous run), and the status line (generation-job-status.tsx, placed by the page inside the provider) says so. Opening
+// the page reads that poll once, so a reload or a second tab mid-run resumes the watch. Leaving the
+// page (unmount, or Next hiding it) stops the poll and every timer; the run goes on in the server.
+// With the flag off nothing here ever starts a poll beyond that one read, which finds no job.
 //
 // A leave warning exists only while something typed is not stored yet (a save is waiting or
 // failing), so a closed tab cannot silently lose it. It does not use the unsaved-changes store
@@ -44,9 +56,17 @@ export type Generation = {
   /** False when a run is already in flight (one at a time per page). */
   startRun: () => boolean;
   endRun: () => void;
+  /** The async job (GENERATION_ASYNC=on): queued or running, and how the last one ended. */
+  job: JobState;
+  /** A 202 came back: watch the job. Also ends the request's own run, so `running` carries straight over. */
+  beginJob: (sectionId: string, run: Run, pollAfterSeconds: number) => void;
+  /** The person (or a dialog) is done with how the last job ended. */
+  clearOutcome: () => void;
 };
 
 const EMPTY_VIEW: NotesView = { text: "", loaded: false, status: "loading", clearing: false, clearFailed: false, hasStored: false };
+
+const NO_JOB: JobState = { active: null, outcome: null };
 
 const NONE: Generation = {
   realMode: false,
@@ -60,6 +80,9 @@ const NONE: Generation = {
   running: false,
   startRun: () => false,
   endRun: () => {},
+  job: NO_JOB,
+  beginJob: () => {},
+  clearOutcome: () => {},
 };
 
 // Exported so a test can render the box with a value of its own (there is no browser to type in).
@@ -72,6 +95,12 @@ export function useGenerationRunning(): boolean {
 
 export function useGeneration(): Generation {
   return useContext(GenerationContext);
+}
+
+/** Whether the page reads itself again after a job ended this way (text was stored, or a failure that may have moved the report). */
+function outcomeNeedsRefresh(answer: Parameters<typeof nextStep>[0], realMode: boolean): boolean {
+  const step = nextStep(answer, realMode);
+  return step.step === "done" || (step.step === "error" && step.refresh);
 }
 
 export function GenerationProvider({
@@ -89,8 +118,28 @@ export function GenerationProvider({
   const [notes] = useState(() => new NotesAutosave(createNotesPorts(reportId)));
   const notesView = useSyncExternalStore(notes.subscribe, notes.getView, notes.getView);
   const notesActive = realMode && !finalized;
-  const [running, setRunning] = useState(false);
+  const [requestRunning, setRequestRunning] = useState(false);
   const runningRef = useRef(false);
+  const router = useRouter();
+  const [refreshing, startRefresh] = useTransition();
+  const [watcher] = useState(() => new GenerationJobWatcher(reportId));
+  const job = useSyncExternalStore(watcher.subscribe, watcher.getState, watcher.getState);
+  // One run at a time: the request itself, then (async) the job it queued, then the page re-reading itself.
+  const running = requestRunning || job.active !== null || refreshing;
+
+  // Open (or shown again): see whether a run is already going on. Leaving or being hidden stops the poll.
+  useEffect(() => {
+    if (finalized) return;
+    void watcher.resume(() => !runningRef.current);
+    return () => watcher.stop();
+  }, [watcher, finalized]);
+
+  // A job ended with text stored (or a failure that may have moved the report): read the page again.
+  const outcomeId = job.outcome?.id ?? null;
+  const outcomeRefresh = job.outcome ? outcomeNeedsRefresh(job.outcome.answer, realMode) : false;
+  useEffect(() => {
+    if (outcomeId !== null && outcomeRefresh) startRefresh(() => router.refresh());
+  }, [outcomeId, outcomeRefresh, router]);
 
   // Read the stored notes, and send whatever is typed when the page is hidden or leaves.
   useEffect(() => {
@@ -119,21 +168,31 @@ export function GenerationProvider({
   const startRun = useCallback(() => {
     if (runningRef.current) return false;
     runningRef.current = true;
-    setRunning(true);
+    setRequestRunning(true);
+    watcher.clearOutcome();
     return true;
-  }, []);
+  }, [watcher]);
   const endRun = useCallback(() => {
     runningRef.current = false;
-    setRunning(false);
+    setRequestRunning(false);
   }, []);
+  const beginJob = useCallback(
+    (sectionId: string, run: Run, pollAfterSeconds: number) => {
+      watcher.begin(sectionId, run, pollAfterSeconds);
+      runningRef.current = false;
+      setRequestRunning(false);
+    },
+    [watcher],
+  );
+  const clearOutcome = useCallback(() => watcher.clearOutcome(), [watcher]);
   const setNotes = useCallback((text: string) => notes.setText(text), [notes]);
   const flushNotes = useCallback(() => notes.flush(), [notes]);
   const clearNotes = useCallback(() => notes.clear(), [notes]);
 
   const notesReady = !realMode || (notesView.loaded && notesView.text.trim().length > 0);
   const value = useMemo<Generation>(
-    () => ({ realMode, notes: notesView.text, notesLoaded: notesView.loaded, notesView, notesReady, setNotes, flushNotes, clearNotes, running, startRun, endRun }),
-    [realMode, notesView, notesReady, setNotes, flushNotes, clearNotes, running, startRun, endRun],
+    () => ({ realMode, notes: notesView.text, notesLoaded: notesView.loaded, notesView, notesReady, setNotes, flushNotes, clearNotes, running, startRun, endRun, job, beginJob, clearOutcome }),
+    [realMode, notesView, notesReady, setNotes, flushNotes, clearNotes, running, startRun, endRun, job, beginJob, clearOutcome],
   );
   return <GenerationContext.Provider value={value}>{children}</GenerationContext.Provider>;
 }
