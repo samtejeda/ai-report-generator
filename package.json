@@ -16,7 +16,8 @@
     "db:check": "drizzle-kit check",
     "db:status": "node scripts/db-status.mjs",
     "smoke": "node scripts/ci/smoke.mjs",
-    "model:forward": "node scripts/dev/ollama-host-proxy.mjs"
+    "model:forward": "node scripts/dev/ollama-host-proxy.mjs",
+    "model:eval": "node --import ./scripts/model-eval/register.mjs scripts/model-eval/run.ts"
   },
   "dependencies": {
     "@ai-sdk/openai-compatible": "^3.0.109",

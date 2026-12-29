@@ -1,0 +1,12 @@
+{
+  "_comment": "UNVERIFIED. Every bedrockModelId must be confirmed in the Bedrock console (Model catalog and Region availability, target us-east-2; many models need a cross-region inference profile id such as one with a us. prefix) before a real run. A null id is reported as 'model not available' and never guessed. Prices are USD per million tokens from the Bedrock pricing page, null until someone fills them in: a model with no price is skipped on a real run because the budget cannot be enforced without it. Do not put keys in this file.",
+  "region": "us-east-2",
+  "models": [
+    { "label": "claude-haiku-5.5", "bedrockModelId": null, "inputPerMTokUsd": null, "outputPerMTokUsd": null },
+    { "label": "claude-sonnet-5.6", "bedrockModelId": null, "inputPerMTokUsd": null, "outputPerMTokUsd": null },
+    { "label": "gpt-5.6-luna", "bedrockModelId": null, "inputPerMTokUsd": null, "outputPerMTokUsd": null },
+    { "label": "gpt-5.6-sol", "bedrockModelId": null, "inputPerMTokUsd": null, "outputPerMTokUsd": null },
+    { "label": "grok-4.6", "bedrockModelId": null, "inputPerMTokUsd": null, "outputPerMTokUsd": null },
+    { "label": "amazon-ergo", "bedrockModelId": null, "inputPerMTokUsd": null, "outputPerMTokUsd": null }
+  ]
+}
