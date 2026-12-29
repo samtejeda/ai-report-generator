@@ -425,6 +425,8 @@ export async function main(argv) {
       BETTER_AUTH_URL: `http://localhost:${port}`,
       EMAIL_TRANSPORT: "disabled",
       INFERENCE_MODE: "stub",
+      // Only SMOKE_GENERATION_ASYNC=on turns the async generate route on for the pass; every other value (and none) is off.
+      GENERATION_ASYNC: process.env.SMOKE_GENERATION_ASYNC === "on" ? "on" : "off",
       OLLAMA_BASE_URL: "http://localhost:11434/v1",
       TRUSTED_PROXY_HOPS: "1",
       NEXT_TELEMETRY_DISABLED: "1",

@@ -56,20 +56,20 @@ function setup(mutation?: Break, over: Partial<Parameters<typeof runSignedIn>[0]
 const byId = (results: { id: string; ok: boolean; reason?: string }[]) => Object.fromEntries(results.map((r) => [r.id, r]));
 
 describe("the signed-in path against an app that behaves", () => {
-  it("runs ten checks in order and all pass", async () => {
+  it("runs twelve checks in order and all pass", async () => {
     const t = setup();
     const results = await t.run();
     expect(results.map((r) => r.id)).toEqual([...SIGNED_IN_IDS]);
-    expect(SIGNED_IN_COUNT).toBe(10);
+    expect(SIGNED_IN_COUNT).toBe(12);
     expect(results.filter((r) => !r.ok)).toEqual([]);
-    expect(t.lines).toHaveLength(10);
+    expect(t.lines).toHaveLength(12);
     expect(t.lines.every((l) => l.startsWith("PASS s"))).toBe(true);
   });
 
   it("sends the app's own Origin and the run's own hop on every request, JSON only where there is a body", async () => {
     const t = setup();
     await t.run();
-    expect(t.calls.length).toBe(9); // ten checks, the tenth is a database count
+    expect(t.calls.length).toBe(11); // twelve checks, the last is a database count
     for (const c of t.calls) {
       expect(c.headers.get("origin")).toBe(ORIGIN);
       expect(c.headers.get("x-forwarded-for")).toBe(HOP);
@@ -93,6 +93,8 @@ describe("the signed-in path against an app that behaves", () => {
       "POST /api/auth/two-factor/verify-totp",
       "GET /account",
       "GET /api/clients",
+      "GET /api/reports/00000000-0000-4000-8000-00000000a5c1/generation",
+      "POST /api/reports/00000000-0000-4000-8000-00000000a5c1/sections/00000000-0000-4000-8000-00000000a5c1/generate",
       "POST /api/auth/sign-out",
       "GET /api/clients",
       "GET /account",
@@ -101,8 +103,10 @@ describe("the signed-in path against an app that behaves", () => {
     expect(cookie(0)).toBeNull(); // sign-in carries no cookie
     expect(cookie(1)).toBe(cookie(2)); // the password-only session
     expect(cookie(4)).not.toBe(cookie(1)); // verify-totp replaced it
-    expect(cookie(7)).toBe(cookie(4)); // the OLD cookie is replayed after sign-out
-    expect(cookie(8)).toBe(cookie(4));
+    expect(cookie(6)).toBe(cookie(4)); // the generation routes are asked with the complete session
+    expect(cookie(7)).toBe(cookie(4));
+    expect(cookie(9)).toBe(cookie(4)); // the OLD cookie is replayed after sign-out
+    expect(cookie(10)).toBe(cookie(4));
   });
 
   it("pins the password-only answer to 401, the ONE real answer", () => {
@@ -112,22 +116,24 @@ describe("the signed-in path against an app that behaves", () => {
 
 describe("every check goes red for its own reason (mutations of the app)", () => {
   const cases: { name: string; mutation: Break; red: string[]; reasons: Record<string, string>; skipped?: string[] }[] = [
-    { name: "sign-in refused", mutation: "sign_in_refused", red: ["s01"], reasons: { s01: "unexpected_status" }, skipped: ["s02", "s03", "s04", "s05", "s06", "s07", "s08", "s09", "s10"] },
+    { name: "sign-in refused", mutation: "sign_in_refused", red: ["s01"], reasons: { s01: "unexpected_status" }, skipped: ["s02", "s03", "s04", "s05", "s06", "s11", "s12", "s07", "s08", "s09", "s10"] },
     { name: "a password-only session is accepted by a signed-in route", mutation: "password_only_accepted", red: ["s02"], reasons: { s02: "unexpected_status" } },
-    { name: "enrollment answers a body without a secret", mutation: "enable_bad_body", red: ["s03"], reasons: { s03: "body_mismatch" }, skipped: ["s04", "s05", "s06", "s07", "s08", "s09", "s10"] },
-    { name: "the first code is refused", mutation: "verify_refused", red: ["s04"], reasons: { s04: "unexpected_status" }, skipped: ["s05", "s06", "s07", "s08", "s09", "s10"] },
+    { name: "enrollment answers a body without a secret", mutation: "enable_bad_body", red: ["s03"], reasons: { s03: "body_mismatch" }, skipped: ["s04", "s05", "s06", "s11", "s12", "s07", "s08", "s09", "s10"] },
+    { name: "the first code is refused", mutation: "verify_refused", red: ["s04"], reasons: { s04: "unexpected_status" }, skipped: ["s05", "s06", "s11", "s12", "s07", "s08", "s09", "s10"] },
     { name: "the signed-in page loses the owner's text", mutation: "account_without_owner_text", red: ["s05"], reasons: { s05: "body_mismatch" } },
     { name: "the client list answers 500", mutation: "clients_500", red: ["s06"], reasons: { s06: "server_error" } },
     { name: "a new practice sees someone else's clients", mutation: "clients_not_empty", red: ["s06"], reasons: { s06: "body_mismatch" } },
+    { name: "the generation status route answers 200 for a report that does not exist", mutation: "generation_status_200", red: ["s11"], reasons: { s11: "unexpected_status" } },
+    { name: "the generate route answers 500 for a report that does not exist", mutation: "generate_500", red: ["s12"], reasons: { s12: "server_error" } },
     { name: "sign-out does not revoke the session", mutation: "sign_out_does_not_revoke", red: ["s08", "s09", "s10"], reasons: { s08: "unexpected_status", s09: "body_mismatch", s10: "session_still_stored" } },
     { name: "a revoked cookie still gets the owner's page", mutation: "stale_page_shows_owner", red: ["s09"], reasons: { s09: "body_mismatch" } },
     { name: "a revoked cookie gets a page with no redirect", mutation: "stale_page_no_redirect", red: ["s09"], reasons: { s09: "body_mismatch" } },
   ];
   for (const c of cases) {
-    it(`${c.name}: ${[...c.red, ...(c.skipped ?? [])].join(", ")} fail, the rest pass, and always ten results`, async () => {
+    it(`${c.name}: ${[...c.red, ...(c.skipped ?? [])].join(", ")} fail, the rest pass, and always twelve results`, async () => {
       const t = setup(c.mutation);
       const results = await t.run();
-      expect(results).toHaveLength(10);
+      expect(results).toHaveLength(12);
       const r = byId(results);
       const failing = results.filter((x) => !x.ok).map((x) => x.id);
       expect(failing).toEqual([...c.red, ...(c.skipped ?? [])]);
@@ -149,7 +155,7 @@ describe("every check goes red for its own reason (mutations of the app)", () =>
     expect(t.lines.join("\n")).not.toContain("postgres");
   });
 
-  it("a server that died stops the run: fewer than ten results, which the count guard turns into a failure", async () => {
+  it("a server that died stops the run: fewer than twelve results, which the count guard turns into a failure", async () => {
     let calls = 0;
     const t = setup(undefined, { isAlive: () => ++calls <= 3 });
     const results = await t.run();
@@ -183,7 +189,7 @@ describe("what a failure prints", () => {
   });
 
   it("shows no body, cookie, code, password, secret or backup code, in a green run or in every red one", async () => {
-    const mutations: (Break | undefined)[] = [undefined, "sign_in_refused", "password_only_accepted", "enable_bad_body", "verify_refused", "account_without_owner_text", "clients_500", "clients_not_empty", "sign_out_does_not_revoke", "stale_page_shows_owner", "stale_page_no_redirect"];
+    const mutations: (Break | undefined)[] = [undefined, "sign_in_refused", "password_only_accepted", "enable_bad_body", "verify_refused", "account_without_owner_text", "clients_500", "clients_not_empty", "generation_status_200", "generate_500", "sign_out_does_not_revoke", "stale_page_shows_owner", "stale_page_no_redirect"];
     for (const m of mutations) {
       const t = setup(m);
       await t.run();
@@ -223,7 +229,7 @@ describe("everything the run learns is masked BEFORE the next line can be printe
         checked++;
       },
     });
-    expect(checked).toBe(10);
+    expect(checked).toBe(12);
   });
 
   it("a masker that has met them hides all of them wherever they appear", async () => {

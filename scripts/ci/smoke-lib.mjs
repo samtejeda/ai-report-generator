@@ -159,6 +159,8 @@ export function createMasker(secrets) {
 
 export const SIGN_IN_PATH = "/api/auth/sign-in/email";
 export const SIGN_OUT_PATH = "/api/auth/sign-out";
+/** A report id that exists nowhere (a made-up UUID): the generation status route must refuse it the same way whoever asks. */
+export const GENERATION_PROBE_ID = "00000000-0000-4000-8000-00000000a5c1";
 /** Failed sign-ins one client address may make in a window before the limit answers 429 (RATE_LIMITS.signIn.max in lib/auth/config.ts). */
 export const SIGN_IN_LIMIT = 10;
 const FOREIGN_ORIGIN = "https://smoke-other-site.invalid";
@@ -232,6 +234,7 @@ export function buildManifest(ctx) {
     { id: "d3", group: "read", method: "GET", path: "/api/clients", expect: { status: 401 }, note: "no cookie is refused" },
     { id: "d4", group: "read", method: "GET", path: "/login", expect: { status: 200 }, note: "public page renders" },
     { id: "d5", group: "read", method: "GET", path: "/account", expect: { status: 307, location: "/login" }, note: "no cookie goes to sign-in" },
+    { id: "d6", group: "read", method: "GET", path: `/api/reports/${GENERATION_PROBE_ID}/generation`, expect: { status: 401 }, note: "async generation status: no cookie is refused" },
     // (a) wrong password, made-up address
     {
       id: "a1", group: "write", method: "POST", path: SIGN_IN_PATH, headers: { ...json, ...post(hops.wrongPassword) },
