@@ -147,7 +147,8 @@ describe("the new code does not log, store or put anything in an address or the 
   });
   it("one poll loop per page: the provider stops it when it unmounts or is hidden, and reads once on open", () => {
     const provider = read("components/reports/generation-context.tsx");
-    expect(provider).toMatch(/void watcher\.resume\(\(\) => !runningRef\.current\);\s*return \(\) => watcher\.stop\(\);/);
+    expect(provider).toMatch(/void watcher\.resume\(\(\) => !runningRef\.current, since\)/);
+    expect(provider).toMatch(/return \(\) => \{\s*hiddenAtRef\.current = Date\.now\(\);\s*watcher\.stop\(\);\s*\};/);
     expect(provider).toMatch(/if \(finalized\) return;/);
   });
 });

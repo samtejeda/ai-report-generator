@@ -25,6 +25,8 @@ export const POLL_GIVE_UP_MS = (GENERATION_LEASE_SECONDS + 30) * 1000;
 export const POLL_MAX_FAILURES = 3;
 /** One poll that gets no answer is let go after this long and counted as a failed try. */
 export const POLL_REQUEST_TIMEOUT_MS = 15_000;
+/** Two polls are never closer than this, however slow the answer was (the limit is 60 a minute). */
+export const POLL_MIN_GAP_MS = 1000;
 /** A Retry-After longer than this is not waited out in one go (the loop checks again after it). */
 export const POLL_MAX_RETRY_AFTER_MS = 60_000;
 
@@ -217,9 +219,11 @@ export async function watchGeneration(input: { reportId: string; signal: AbortSi
     if (!(await sleep(delay, signal))) return { kind: "aborted" };
     const elapsed = Date.now() - originMs;
     if (elapsed >= POLL_GIVE_UP_MS) return ended(gaveUp({ status: 0, code: "poll_timeout" }));
+    const sentAt = Date.now();
     const read = await readGenerationOnce(reportId, signal);
     if (read.kind === "aborted" || signal.aborted) return { kind: "aborted" };
-    const usual = cadenceMs(Date.now() - originMs);
+    // "Every 2 s" is start to start: the time the answer took counts, but two polls are never closer than a second.
+    const usual = Math.max(POLL_MIN_GAP_MS, cadenceMs(Date.now() - originMs) - (Date.now() - sentAt));
     if (read.kind === "rate_limited") {
       delay = Math.min(POLL_MAX_RETRY_AFTER_MS, Math.max(usual, (read.retryAfterSeconds ?? 0) * 1000));
       continue;

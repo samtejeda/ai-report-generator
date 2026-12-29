@@ -66,24 +66,33 @@ export class GenerationJobWatcher {
 
   /**
    * Read the poll once. If a job is queued or running and `canAdopt()` still says nothing else started
-   * meanwhile, watch it. Quiet on every failure: the person is shown an idle page, as before.
+   * meanwhile, watch it ("watching"). Quiet on every failure: the person is shown an idle page, as before.
+   *
+   * `endedSinceMs` is for a page that was hidden and is shown again (Next keeps a page you leave and
+   * restores it as it was): a job that ENDED while it was away, one that was queued at or after that time,
+   * is reported as "ended_recently" so the caller can read the page's data again; the restored page would
+   * otherwise show the old text and an enabled button for text that is already stored. A first open passes
+   * null (its data is fresh), and an old job is ignored.
    */
-  async resume(canAdopt: () => boolean): Promise<void> {
-    if (this.controller) return;
+  async resume(canAdopt: () => boolean, endedSinceMs: number | null = null): Promise<"watching" | "ended_recently" | "nothing"> {
+    if (this.controller) return "nothing";
     const controller = new AbortController();
     this.controller = controller;
     const read = await readGenerationOnce(this.reportId, controller.signal);
-    if (this.controller !== controller || controller.signal.aborted) return;
-    if (read.kind !== "job" || !read.job || !isActive(read.job) || !canAdopt()) {
+    if (this.controller !== controller || controller.signal.aborted) return "nothing";
+    const job = read.kind === "job" ? read.job : null;
+    if (!job || !isActive(job) || !canAdopt()) {
       this.controller = null;
-      return;
+      const recent = job !== null && !isActive(job) && endedSinceMs !== null && job.startedAtMs !== null && job.startedAtMs >= endedSinceMs;
+      return recent ? "ended_recently" : "nothing";
     }
     const now = Date.now();
-    const queued = read.job.startedAtMs;
+    const queued = job.startedAtMs;
     // The server's clock may differ from this browser's: never in the future, never older than the give-up window.
     const originMs = queued === null ? now : Math.min(now, Math.max(queued, now - POLL_GIVE_UP_MS));
-    this.set({ active: { sectionId: read.job.sectionId, originMs }, outcome: null });
-    void this.watch(controller, read.job.sectionId, null, originMs, POLL_FAST_MS);
+    this.set({ active: { sectionId: job.sectionId, originMs }, outcome: null });
+    void this.watch(controller, job.sectionId, null, originMs, POLL_FAST_MS);
+    return "watching";
   }
 
   private async watch(controller: AbortController, sectionId: string | null, run: Run | null, originMs: number, firstDelayMs: number): Promise<void> {

@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, useTransition, type ReactNode } from "react";
 import { nextStep, type Run } from "@/lib/reports/generate-flow";
 import { GenerationJobWatcher, type JobState } from "@/lib/reports/generation-job";
+import { POLL_GIVE_UP_MS } from "@/lib/reports/generation-poll";
 import { createNotesPorts } from "@/lib/reports/notes-call";
 import { NotesAutosave, type NotesView } from "@/lib/reports/notes-autosave";
 
@@ -128,11 +129,20 @@ export function GenerationProvider({
   const running = requestRunning || job.active !== null || refreshing;
 
   // Open (or shown again): see whether a run is already going on. Leaving or being hidden stops the poll.
+  // A page shown again after being hidden also reads itself again if a run ended while it was away (its
+  // data is the old copy: stored text and an enabled button would disagree).
+  const hiddenAtRef = useRef<number | null>(null);
   useEffect(() => {
     if (finalized) return;
-    void watcher.resume(() => !runningRef.current);
-    return () => watcher.stop();
-  }, [watcher, finalized]);
+    const since = hiddenAtRef.current === null ? null : hiddenAtRef.current - POLL_GIVE_UP_MS;
+    void watcher.resume(() => !runningRef.current, since).then((seen) => {
+      if (seen === "ended_recently") startRefresh(() => router.refresh());
+    });
+    return () => {
+      hiddenAtRef.current = Date.now();
+      watcher.stop();
+    };
+  }, [watcher, finalized, router]);
 
   // A job ended with text stored (or a failure that may have moved the report): read the page again.
   const outcomeId = job.outcome?.id ?? null;

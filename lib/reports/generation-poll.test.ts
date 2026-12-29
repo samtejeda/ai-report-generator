@@ -145,6 +145,26 @@ describe("watchGeneration", () => {
     expect(await end).toEqual({ kind: "aborted" });
   });
 
+  it("'every 2 s' is start to start: a slow answer shortens the wait, but two polls are never closer than a second", async () => {
+    const times: number[] = [];
+    const t0 = Date.now();
+    let took = 600;
+    fetchMock.mockImplementation(async () => {
+      times.push(Date.now() - t0);
+      await new Promise((r) => setTimeout(r, took));
+      return json(job());
+    });
+    const end = start();
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(times).toEqual([2000, 4000, 6000]);
+    took = 1800; // answers slower than the gap: the next poll still waits a second after the answer
+    await vi.advanceTimersByTimeAsync(4800);
+    expect(times).toEqual([2000, 4000, 6000, 8000, 10_800]);
+    ctl.abort();
+    await vi.advanceTimersByTimeAsync(2000);
+    await end;
+  });
+
   it("every failure code ends the watch with its failure", async () => {
     for (const code of JOB_FAILURE_CODE_LIST) {
       fetchMock.mockReset();

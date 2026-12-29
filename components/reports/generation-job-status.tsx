@@ -23,8 +23,13 @@ export function GenerationJobStatus() {
   // The elapsed time ticks once a second, only while a job is active; the interval ends with it.
   useEffect(() => {
     if (originMs === null) return;
-    const id = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(id);
+    const tick = () => setNow(Date.now());
+    const first = setTimeout(tick, 0); // the time so far at once (a page reopened mid-run starts well past zero)
+    const id = setInterval(tick, 1000);
+    return () => {
+      clearTimeout(first);
+      clearInterval(id);
+    };
   }, [originMs]);
 
   const step = job.outcome ? nextStep(job.outcome.answer, realMode) : null;

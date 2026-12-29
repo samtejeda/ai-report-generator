@@ -86,6 +86,31 @@ describe("GenerationJobWatcher", () => {
     }
   });
 
+  it("resume of a page shown again: a job that ended while it was away is reported (so the page reads itself again); an old one, or a first open, is not", async () => {
+    const hiddenAt = Date.now() - 60_000;
+    const ended = (startedAgoMs: number) => json(done({ startedAt: new Date(Date.now() - startedAgoMs).toISOString() }));
+    const since = hiddenAt - POLL_GIVE_UP_MS;
+    const cases: [Response, number | null, string][] = [
+      [ended(30_000), since, "ended_recently"],
+      [ended(POLL_GIVE_UP_MS + 120_000), since, "nothing"],
+      [ended(30_000), null, "nothing"],
+      [json({ data: null }), since, "nothing"],
+    ];
+    for (const [reply, endedSince, expected] of cases) {
+      fetchMock.mockReset();
+      fetchMock.mockResolvedValueOnce(reply);
+      const w = new GenerationJobWatcher(REPORT);
+      expect(await w.resume(() => true, endedSince)).toBe(expected);
+      expect(w.getState()).toEqual({ active: null, outcome: null });
+      expect(vi.getTimerCount()).toBe(0);
+    }
+    fetchMock.mockReset();
+    fetchMock.mockResolvedValueOnce(json(job()));
+    const running = new GenerationJobWatcher(REPORT);
+    expect(await running.resume(() => true, since)).toBe("watching");
+    running.stop();
+  });
+
   it("resume: quiet when the read fails (an idle page, no retry loop, no message)", async () => {
     for (const reply of [new TypeError("Failed to fetch"), json({ error: { code: "rate_limited" } }, { status: 429 }), json({ error: { code: "not_found" } }, { status: 404 })]) {
       fetchMock.mockReset();
