@@ -16,6 +16,8 @@ export type Break =
   | "account_without_owner_text" // s05
   | "clients_500" // s06
   | "clients_not_empty" // s06
+  | "generation_status_200" // s11
+  | "generate_500" // s12
   | "sign_out_does_not_revoke" // s08, s09, s10
   | "stale_page_shows_owner" // s09
   | "stale_page_no_redirect"; // s09
@@ -88,6 +90,17 @@ export function fakeAuth(opts: { break?: Break; clock?: () => number } = {}) {
       if (bad === "clients_500") return new Response("{}", { status: 500 });
       const data = bad === "clients_not_empty" ? [{ id: "c1" }] : [];
       return new Response(JSON.stringify({ data, limit: 50, offset: 0 }), { status: 200 });
+    }
+    const notFound = () => new Response(JSON.stringify({ error: { code: "not_found", message: "Not found." } }), { status: 404 });
+    if (method === "GET" && /^\/api\/reports\/[0-9a-f-]{36}\/generation$/.test(path)) {
+      if (!complete) return new Response("{}", { status: 401 });
+      if (bad === "generation_status_200") return new Response(JSON.stringify({ data: null }), { status: 200 });
+      return notFound();
+    }
+    if (method === "POST" && /^\/api\/reports\/[0-9a-f-]{36}\/sections\/[0-9a-f-]{36}\/generate$/.test(path)) {
+      if (!complete) return new Response("{}", { status: 401 });
+      if (bad === "generate_500") return new Response("{}", { status: 500 });
+      return notFound();
     }
     if (path === "/account") {
       if (complete) {

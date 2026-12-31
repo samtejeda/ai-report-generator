@@ -218,6 +218,28 @@ describe("regenerate vocabulary (report.regenerated, from_status)", () => {
   });
 });
 
+describe("async generation vocabulary (job_id, the job-only failure codes)", () => {
+  const id = "11111111-1111-4111-8111-111111111111";
+
+  it("job_id is an allow-listed key and carries a UUID on any generation row, never text", () => {
+    expect((AUDIT_METADATA_KEYS as readonly string[]).includes("job_id")).toBe(true);
+    for (const action of ["report.generation_warned", "report.generated", "report.regenerated", "report.generation_failed"] as const) {
+      const metadata = { role: "owner", mode: "real" as const, job_id: id, ...(action === "report.generation_failed" ? { reason: "stale" } : {}) };
+      expect(buildAuditRow({ action, resourceType: "report", resourceId: id, metadata }).metadata.job_id).toBe(id);
+    }
+    for (const bad of ["", "not-a-uuid", `${id} `, "a note about a child", "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA", 5, true]) {
+      expect(() => buildAuditRow({ action: "report.generated", resourceType: "report_version", resourceId: id, metadata: { job_id: bad } as never }), String(bad)).toThrow(/job_id/);
+    }
+  });
+
+  it("a failed generation may say config_changed, access_ended or interrupted, and still nothing outside the closed list", () => {
+    for (const reason of ["config_changed", "access_ended", "interrupted"]) {
+      expect(buildAuditRow({ action: "report.generation_failed", resourceType: "report", resourceId: id, outcome: "failure", metadata: { reason, job_id: id } }).metadata.reason).toBe(reason);
+    }
+    expect(() => buildAuditRow({ action: "report.generation_failed", resourceType: "report", resourceId: id, outcome: "failure", metadata: { reason: "access ended for a child" } })).toThrow(/known generation failure code/);
+  });
+});
+
 describe("session notes vocabulary (report.notes_created, report.notes_deleted, length)", () => {
   const id = "11111111-1111-4111-8111-111111111111";
 

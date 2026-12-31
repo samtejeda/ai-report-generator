@@ -271,7 +271,7 @@ export async function finishGeneration(
  */
 export async function failGeneration(
   session: SessionContext,
-  input: { reportId: string; reason: GenerationFailure; mode?: Mode; model?: string; latencyMs?: number },
+  input: { reportId: string; reason: GenerationFailure; mode?: Mode; model?: string; latencyMs?: number; jobId?: string },
   db?: Db,
 ): Promise<boolean> {
   assertWriter(session);
@@ -293,6 +293,7 @@ export async function failGeneration(
           ...(input.mode ? { mode: input.mode } : {}),
           ...(input.model ? { model: input.model } : {}),
           ...(input.latencyMs !== undefined ? { latency_ms: input.latencyMs } : {}),
+          ...(input.jobId ? { job_id: input.jobId } : {}),
           ...fromStatusMeta(prior),
         },
       }),

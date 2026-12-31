@@ -133,6 +133,23 @@ export function generateUnsavedIntro(count: number): string {
   return count === 1 ? "This section has changes that are not saved:" : "These sections have changes that are not saved:";
 }
 
+// Async generation (GENERATION_ASYNC=on, docs/ASYNC-GENERATION.md): the page asked the server to run it and polls.
+// A run that ends in a failure the synchronous route also has uses that route's sentence (generateErrorMessage);
+// these are the ones only a job can have, plus the page giving up waiting.
+export const JOB_STATUS = "Generating…";
+export const JOB_LEAVE_NOTE = "You can leave this page; the run continues. Reloading it shows where it stands. Saving is paused until it finishes.";
+export const JOB_INTERRUPTED = "The run did not finish. Try again.";
+export const JOB_ACCESS_ENDED = "You no longer have access to this report.";
+export const JOB_CONFIG_CHANGED = "The practice settings changed. Try again.";
+export const JOB_TAKING_LONGER = "Taking longer than expected. Try again.";
+
+/** "12 s" or "2 min 5 s": whole seconds only, never a fraction. */
+export function elapsedText(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds));
+  if (s < 60) return `${s} s`;
+  return `${Math.floor(s / 60)} min ${s % 60} s`;
+}
+
 /** Longest wait ever quoted back, so an odd Retry-After cannot produce an absurd sentence. */
 const MAX_QUOTED_SECONDS = 3600;
 
@@ -148,6 +165,11 @@ export function generateErrorMessage(failure: ApiFailure | null, retryAfterSecon
   const notesKept = realMode ? " Your notes are still here." : "";
   if (failure === null) return `Could not reach the server.${notesKept} Try again.`;
   if (failure.status === 0 && failure.code === "timeout") return "This is taking longer than expected. Reload the page to see whether it finished.";
+  // Async generation (GENERATION_ASYNC=on): what the poll can say that the synchronous route never does.
+  if (failure.status === 0 && failure.code === "poll_timeout") return JOB_TAKING_LONGER;
+  if (failure.status === 0 && failure.code === "interrupted") return JOB_INTERRUPTED;
+  if (failure.status === 0 && failure.code === "access_ended") return JOB_ACCESS_ENDED;
+  if (failure.status === 0 && failure.code === "config_changed") return JOB_CONFIG_CHANGED;
   switch (failure.status) {
     case 401:
       return "Your session ended. Sign in again.";

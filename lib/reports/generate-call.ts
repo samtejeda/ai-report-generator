@@ -13,6 +13,11 @@ import { GENERATION_ROUTE_MAX_SECONDS, GENERATION_STUB_ROUTE_SECONDS } from "@/l
  * stored text from the database. The request carries no session notes at all (the server reads the
  * stored ones). `failure: null` means the request never arrived;
  * `{ status: 0, code: "timeout" }` means the browser gave up waiting. Nothing here is a gate.
+ *
+ * Two answers exist (API.md, "Async generation"). 200 is the synchronous shape above, handled
+ * exactly as before. 202 `{data:{status:"queued", pollAfterSeconds}}` (the server runs with
+ * GENERATION_ASYNC=on) means a job was queued: the answer is `queued` and the caller starts the poll
+ * (lib/reports/generation-poll.ts). The page cannot know which one it will get, so it handles both.
  */
 
 /** Closed lists, mirrored from lib/ai/pipeline/schemas.ts (a test keeps them equal; that file is server code). */
@@ -31,6 +36,8 @@ export type GenerateAnswer =
   | { kind: "generated"; version: number | null; flags: ReviewFlag[] }
   | { kind: "thin_notes"; missing: MissingCategory[]; sensitive: boolean }
   | { kind: "edited_text" }
+  /** 202: a job was queued; poll for its end. Nothing was generated yet. */
+  | { kind: "queued"; pollAfterSeconds: number }
   | { kind: "failed"; failure: ApiFailure | null; retryAfterSeconds: number | null };
 
 /** The stub request is expected to end within its own limit; the browser waits a little longer than that, then lets go. */
@@ -46,6 +53,10 @@ export function parseRetryAfter(value: string | null): number | null {
   const seconds = Number(value.trim());
   return seconds >= 1 ? seconds : null;
 }
+
+/** The first poll waits what the server says, within sane bounds (the answer carries 2). */
+const DEFAULT_POLL_AFTER_SECONDS = 2;
+const MAX_POLL_AFTER_SECONDS = 30;
 
 const failed = (failure: ApiFailure | null, retryAfterSeconds: number | null = null): GenerateAnswer => ({ kind: "failed", failure, retryAfterSeconds });
 
@@ -67,6 +78,15 @@ export function parseGenerateAnswer(json: unknown): GenerateAnswer {
   return { kind: "generated", version: typeof section.version === "number" && Number.isInteger(section.version) ? section.version : null, flags };
 }
 
+/** Reads the 202 body: only `status: "queued"` and a small whole number of seconds are taken from it. */
+export function parseQueuedAnswer(json: unknown): GenerateAnswer {
+  const data = (json as { data?: Record<string, unknown> } | null)?.data;
+  if (!data || typeof data !== "object" || data.status !== "queued") return failed({ status: 0, code: "unreadable" });
+  const after = data.pollAfterSeconds;
+  const pollAfterSeconds = typeof after === "number" && Number.isInteger(after) && after >= 1 && after <= MAX_POLL_AFTER_SECONDS ? after : DEFAULT_POLL_AFTER_SECONDS;
+  return { kind: "queued", pollAfterSeconds };
+}
+
 export async function callGenerateSection(reportId: string, sectionId: string, body: GenerateBody, realMode = false): Promise<GenerateAnswer> {
   // Ids come from the page, but a path is only ever built from something shaped like an id.
   if (!UUID.test(reportId) || !UUID.test(sectionId)) return failed({ status: 400, code: "validation_failed" });
@@ -86,7 +106,8 @@ export async function callGenerateSection(reportId: string, sectionId: string, b
     }
     if (res.ok) {
       try {
-        return parseGenerateAnswer(await res.json());
+        const json: unknown = await res.json();
+        return res.status === 202 ? parseQueuedAnswer(json) : parseGenerateAnswer(json);
       } catch {
         return failed({ status: 0, code: "unreadable" });
       }

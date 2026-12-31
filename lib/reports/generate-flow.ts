@@ -78,6 +78,8 @@ export type Step =
   | { step: "done"; version: number | null; flags: ReviewFlag[] }
   | { step: "ask_replace" }
   | { step: "ask_thin"; missing: MissingCategory[]; sensitive: boolean }
+  /** 202 (GENERATION_ASYNC=on): a job was queued; start polling. Only the call's own answer can be this; a poll's end never is. */
+  | { step: "poll"; pollAfterSeconds: number }
   | { step: "error"; message: string; /** Re-read the page (the run may have started, ended or been refused as stale). */ refresh: boolean };
 
 export function nextStep(answer: GenerateAnswer, realMode: boolean): Step {
@@ -88,6 +90,8 @@ export function nextStep(answer: GenerateAnswer, realMode: boolean): Step {
       return { step: "ask_replace" };
     case "thin_notes":
       return { step: "ask_thin", missing: answer.missing, sensitive: answer.sensitive };
+    case "queued":
+      return { step: "poll", pollAfterSeconds: answer.pollAfterSeconds };
     case "failed":
       return { step: "error", message: generateErrorMessage(answer.failure, answer.retryAfterSeconds, realMode), refresh: failureMayHaveChangedState(answer.failure) };
   }

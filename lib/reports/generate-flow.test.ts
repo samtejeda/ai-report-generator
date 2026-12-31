@@ -83,6 +83,16 @@ describe("nextStep: what each answer shows", () => {
   it("edited text: the replace question", () => {
     expect(next({ kind: "edited_text" })).toEqual({ step: "ask_replace" });
   });
+  it("queued (a 202): start polling, nothing is shown yet", () => {
+    expect(next({ kind: "queued", pollAfterSeconds: 2 })).toEqual({ step: "poll", pollAfterSeconds: 2 });
+  });
+  it("a job that ended is shown through the same steps as a synchronous answer (same sentences, same refresh rule)", () => {
+    const interrupted = next({ kind: "failed", failure: { status: 0, code: "interrupted" }, retryAfterSeconds: null });
+    expect(interrupted).toEqual({ step: "error", message: "The run did not finish. Try again.", refresh: true });
+    expect(next({ kind: "failed", failure: { status: 0, code: "poll_timeout" }, retryAfterSeconds: null })).toEqual({ step: "error", message: "Taking longer than expected. Try again.", refresh: true });
+    expect(next({ kind: "failed", failure: { status: 0, code: "config_changed" }, retryAfterSeconds: null })).toMatchObject({ message: "The practice settings changed. Try again." });
+    expect(next({ kind: "failed", failure: { status: 0, code: "access_ended" }, retryAfterSeconds: null })).toMatchObject({ message: "You no longer have access to this report." });
+  });
   it("failures: a fixed sentence, and a refresh only where the server's state may have moved", () => {
     const conflict = next({ kind: "failed", failure: { status: 409, code: "conflict" }, retryAfterSeconds: null });
     expect(conflict).toMatchObject({ step: "error", refresh: true });

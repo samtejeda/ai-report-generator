@@ -36,6 +36,13 @@ describe("parseEnv", () => {
     expect(message).not.toContain(secret);
   });
 
+  it("GENERATION_ASYNC is off unless set to exactly on, and anything else is refused by name", () => {
+    expect(parseEnv(valid).GENERATION_ASYNC).toBe("off");
+    expect(parseEnv({ ...valid, GENERATION_ASYNC: "on" }).GENERATION_ASYNC).toBe("on");
+    expect(parseEnv({ ...valid, GENERATION_ASYNC: "off" }).GENERATION_ASYNC).toBe("off");
+    for (const bad of ["true", "1", "ON", "yes", ""]) expect(() => parseEnv({ ...valid, GENERATION_ASYNC: bad }), bad).toThrow(/GENERATION_ASYNC/);
+  });
+
   it("rejects an unknown inference mode", () => {
     expect(() => parseEnv({ ...valid, INFERENCE_MODE: "cloud" })).toThrow(/INFERENCE_MODE/);
   });

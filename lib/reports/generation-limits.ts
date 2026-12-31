@@ -24,6 +24,11 @@ export const REAL_BUDGET_MS = 270_000;
 /** The route's `maxDuration` (a literal in the route file, kept equal by a test). */
 export const GENERATION_ROUTE_MAX_SECONDS = 300;
 export const GENERATION_LEASE_SECONDS = 360;
+/**
+ * How often the async runner refreshes its job's lease clock while a run is going on (docs/ASYNC-GENERATION.md,
+ * section 2), so the job reclaim of lib/db/generation-jobs.ts never closes a live run. Well under the lease.
+ */
+export const JOB_HEARTBEAT_INTERVAL_MS = 30_000;
 
 /** Live `generating` reports one practice may have at once, so one tenant cannot queue up its own box. */
 export const MAX_CONCURRENT_GENERATIONS = 2;
@@ -41,3 +46,13 @@ export const BUSY_RETRY_SECONDS = 30;
  * the route does not reach into lib/ai; a test keeps the two equal). Long notes degrade a small model.
  */
 export const MAX_NOTES_CHARS = 20_000;
+
+/**
+ * Async generation (GENERATION_ASYNC=on, docs/ASYNC-GENERATION.md): the `pollAfterSeconds` the 202 answer tells the
+ * page to wait before its first poll, and the per-person ceiling on GET /api/reports/{id}/generation (counted in
+ * read_limit_counters under the key `generation_poll`, a fixed database minute, so up to twice that can pass across
+ * a minute boundary). The page polls every 2 s for 30 s and then every 5 s, about 30 a minute at its fastest.
+ * API.md quotes both numbers; lib/reports/generate-async.test.ts keeps the two equal.
+ */
+export const GENERATION_POLL_AFTER_SECONDS = 2;
+export const GENERATION_POLLS_PER_MINUTE = 60;

@@ -25,17 +25,21 @@ function checkList(name: string, column: string): string[] {
   return [...rest.slice(0, close).matchAll(/'([a-z_]+)'/g)].map((m) => m[1]);
 }
 
-// Compile-time: every GenerationFailure the code can produce is a failure code the database accepts. (The
-// three job-only codes join GenerationFailure in slice 4; this stays true then, and stops compiling if
-// someone adds a failure to the code without a migration.)
+// Compile-time, both directions: every GenerationFailure the code can produce is a failure code the database
+// accepts (this stops compiling if someone adds a failure to the code without a migration), and every code the
+// database accepts is a GenerationFailure (the three job-only codes joined it in slice 4).
 type Assert<T extends true> = T;
 type _EveryFailureIsAllowed = Assert<GenerationFailure extends (typeof schema.JOB_FAILURE_CODES)[number] ? true : false>;
-const _typecheckOnly: _EveryFailureIsAllowed = true;
+type _EveryJobCodeIsAFailure = Assert<(typeof schema.JOB_FAILURE_CODES)[number] extends GenerationFailure ? true : false>;
+const _typecheckOnly: _EveryFailureIsAllowed & _EveryJobCodeIsAFailure = true;
 
 describe("closed lists on jobs mirror the code (migration 0021)", () => {
-  it("failure codes are the GenerationFailure / AUDIT_GENERATION_FAILURES list plus config_changed, access_ended and interrupted", () => {
+  it("failure codes are the GenerationFailure / AUDIT_GENERATION_FAILURES list, which ends with config_changed, access_ended and interrupted", () => {
     expect(_typecheckOnly).toBe(true);
-    expect([...schema.JOB_FAILURE_CODES]).toEqual([...AUDIT_GENERATION_FAILURES, "config_changed", "access_ended", "interrupted"]);
+    expect([...schema.JOB_FAILURE_CODES]).toEqual([...AUDIT_GENERATION_FAILURES]);
+    // The original eight keep their order; the three job-only codes follow (the order the migration's CHECK has).
+    expect([...AUDIT_GENERATION_FAILURES].slice(-3)).toEqual(["config_changed", "access_ended", "interrupted"]);
+    expect([...AUDIT_GENERATION_FAILURES].slice(0, 8)).toEqual(["unreachable", "timeout", "bad_response", "invalid_output", "invalid_config", "not_implemented", "stale", "internal"]);
   });
 
   it("missing and flags are the audit lists (which a test already ties to the pipeline's own lists)", () => {

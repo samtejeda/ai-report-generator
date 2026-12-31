@@ -5,6 +5,7 @@ import { guardedRoute } from "@/lib/auth/guard";
 import { getEnv } from "@/lib/env";
 import { baseVersionSchema } from "@/lib/reports/content";
 import { failureStatus, type GenerationFailure } from "@/lib/reports/generation";
+import { enqueueGenerationRoute } from "@/lib/reports/generate-async";
 import { generateSection } from "@/lib/reports/generate-section";
 import { generateSectionWithPipeline } from "@/lib/reports/generate-pipeline";
 import { MAX_NOTES_CHARS } from "@/lib/reports/generation-limits";
@@ -52,6 +53,8 @@ export const POST = guardedRoute<{ id: string; sectionId: string }>({
   handler: async ({ request, session, params: rawParams }) => {
     const ids = params.safeParse(rawParams);
     if (!ids.success) return jsonError("validation_failed");
+    // GENERATION_ASYNC=on: queue a job, answer 202, run it after the response (lib/reports/generate-async.ts). Off (the default): everything below, unchanged.
+    if (getEnv().GENERATION_ASYNC === "on") return enqueueGenerationRoute(request, session, { reportId: ids.data.id, sectionId: ids.data.sectionId });
     if (getEnv().INFERENCE_MODE === "real") {
       const body = await readJsonBody(request, MAX_REAL_BODY_CHARS);
       const parsed = body.ok ? realBody.safeParse(body.value) : null;

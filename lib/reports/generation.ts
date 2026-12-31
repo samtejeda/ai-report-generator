@@ -69,8 +69,22 @@ export type LlmMetadata = z.infer<typeof llmMetadataSchema>;
 export type StubLlmMetadata = z.infer<typeof stubLlmMetadataSchema>;
 export type RealLlmMetadata = z.infer<typeof realMetadataSchema>;
 
-/** Why a generation failed, as the code the audit log accepts (lib/audit.ts AUDIT_GENERATION_FAILURES). */
-export type GenerationFailure = "unreachable" | "timeout" | "bad_response" | "invalid_output" | "invalid_config" | "not_implemented" | "stale" | "internal";
+/**
+ * Why a generation failed, as the code the audit log accepts (lib/audit.ts AUDIT_GENERATION_FAILURES). The last three
+ * are produced only by the async runner (lib/reports/generation-runner.ts); the sync paths never return them.
+ */
+export type GenerationFailure =
+  | "unreachable"
+  | "timeout"
+  | "bad_response"
+  | "invalid_output"
+  | "invalid_config"
+  | "not_implemented"
+  | "stale"
+  | "internal"
+  | "config_changed"
+  | "access_ended"
+  | "interrupted";
 
 /** The HTTP answer for a failed generation: a timeout is 504, other upstream trouble 502, our own bug 500. */
 export function failureStatus(reason: GenerationFailure): 502 | 504 | 500 {
