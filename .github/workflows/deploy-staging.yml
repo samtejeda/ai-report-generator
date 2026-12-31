@@ -191,7 +191,7 @@ jobs:
           echo "::add-mask::$pw"
           echo "TEST_APP_ROLE_PASSWORD=$pw" >> "$GITHUB_ENV"
 
-      - name: Smoke test of the container (the 37 checks and the static-asset check)
+      - name: Smoke test of the container (the 40 checks and the static-asset check)
         env:
           TEST_DATABASE_URL: ${{ env.CI_DATABASE_URL }}
         run: npm run smoke -- --image aireport:deploy
