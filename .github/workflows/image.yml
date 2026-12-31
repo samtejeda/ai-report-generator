@@ -9,7 +9,7 @@
 #   2. the image's own structure: unprivileged user, no secret-shaped variable, only port 3000, read-only code,
 #      no env file, no repository history, no test, no owner tooling (scripts/ci/image-audit.mjs);
 #   3. the container, started the way the platform will (read-only root, no capabilities, 1 GB, settings from a
-#      file), answers all 27 public checks, the 10 signed-in checks and the image-only static-asset check against a
+#      file), answers all 28 public checks, the 12 signed-in checks and the image-only static-asset check against a
 #      throwaway Neon branch of the CI project (scripts/ci/smoke.mjs --image). Its own branch
 #      `ci-run-<run id>-<attempt>-image`, created and deleted by scripts/ci/neon-branch.mjs like the other jobs'.
 #
