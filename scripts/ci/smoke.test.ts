@@ -163,12 +163,12 @@ describe("cookies", () => {
 });
 
 describe("the manifest", () => {
-  it("lists 27 checks with unique ids, 6 of them read-only", () => {
+  it("lists 28 checks with unique ids, 7 of them read-only", () => {
     const all = manifest();
-    expect(all.length).toBe(27);
-    expect(new Set(all.map((c) => c.id)).size).toBe(27);
+    expect(all.length).toBe(28);
+    expect(new Set(all.map((c) => c.id)).size).toBe(28);
     const readOnly = selectChecks(all, true);
-    expect(readOnly.map((c) => c.id)).toEqual(["d1", "d2", "d3", "d4", "d5", "x3"]);
+    expect(readOnly.map((c) => c.id)).toEqual(["d1", "d2", "d3", "d4", "d5", "d6", "x3"]);
     expect(readOnly.every((c) => c.method === "GET")).toBe(true);
     expect(selectChecks(all, false)).toBe(all);
   });
@@ -240,7 +240,7 @@ function fakeApp(
     const extra = opts.extra?.({ method, path: url.pathname, headers, body: init?.body as BodyInit | null | undefined });
     if (extra) return extra;
     if (url.pathname === "/api/live" || url.pathname === "/api/health" || url.pathname === "/login") return new Response("ok", { status: 200 });
-    if (url.pathname === "/api/clients") return new Response("{}", { status: 401 });
+    if (url.pathname === "/api/clients" || /^\/api\/reports\/[0-9a-f-]{36}\/generation$/.test(url.pathname)) return new Response("{}", { status: 401 });
     if (url.pathname === "/account") return new Response(null, { status: 307, headers: { location: `${ORIGIN}/login` } });
     if (url.pathname === "/api/auth/sign-up/email" || url.pathname === "/api/auth/get-session") return new Response("{}", { status: 404 });
     if (url.pathname === "/api/auth/sign-out") {
@@ -279,8 +279,8 @@ describe("runSmoke with a fake fetch", () => {
     const r = await run({ fetchImpl: app.fetchImpl });
     expect(r.problems).toEqual([]);
     expect(r.exitCode).toBe(0);
-    expect(r.results.length).toBe(27);
-    expect(app.calls.length).toBe(28); // the warm-up request plus the 27 checks
+    expect(r.results.length).toBe(28);
+    expect(app.calls.length).toBe(29); // the warm-up request plus the 28 checks
   });
   it("the warm-up is one GET /api/health BEFORE the first check, is not counted, and prints its time", async () => {
     const lines: string[] = [];
@@ -293,12 +293,12 @@ describe("runSmoke with a fake fetch", () => {
     let t = 1000;
     const r = await run({ fetchImpl: spy, log: (l) => lines.push(l), clock: () => (t += 250) });
     expect(urls[0]).toBe(`${ORIGIN}/api/health`);
-    expect(urls.length).toBe(28);
-    expect(r.results.length).toBe(27);
+    expect(urls.length).toBe(29);
+    expect(r.results.length).toBe(28);
     expect(lines.filter((l) => l.includes("warm-up")).length).toBe(1);
     expect(lines.find((l) => l.includes("warm-up"))).toBe("smoke: warm-up GET /api/health -> 200 in 250 ms (not a check)");
     expect(lines.findIndex((l) => l.includes("warm-up"))).toBeLessThan(lines.findIndex((l) => l.startsWith("PASS ")));
-    expect(lines.find((l) => l.includes("PASSED"))).toContain("27 of 27 checks ok");
+    expect(lines.find((l) => l.includes("PASSED"))).toContain("28 of 28 checks ok");
   });
   it("a warm-up that gets no answer neither throws nor decides the verdict: the checks do", async () => {
     const app = fakeApp();
@@ -350,7 +350,7 @@ describe("runSmoke with a fake fetch", () => {
   it("exits non-zero when a fake fetch answers 500 to everything", async () => {
     const r = await run({ fetchImpl: fakeApp({ status: () => 500 }).fetchImpl });
     expect(r.exitCode).toBe(1);
-    expect(r.problems.filter((p) => p.startsWith("check_failed")).length).toBe(27);
+    expect(r.problems.filter((p) => p.startsWith("check_failed")).length).toBe(28);
   });
   it("exits non-zero when only one request, a sign-out, answers 500 (the #139 shape)", async () => {
     const r = await run({ fetchImpl: fakeApp({ status: (p, m) => (p === "/api/auth/sign-out" && m === "POST" ? 500 : undefined) }).fetchImpl });
@@ -371,7 +371,7 @@ describe("runSmoke with a fake fetch", () => {
     const app = fakeApp();
     const r = await run({ fetchImpl: app.fetchImpl, isAlive: () => ++seen <= 3 });
     expect(r.exitCode).toBe(1);
-    expect(r.problems.some((p) => p.startsWith("count_mismatch: ran 3 checks, manifest lists 27"))).toBe(true);
+    expect(r.problems.some((p) => p.startsWith("count_mismatch: ran 3 checks, manifest lists 28"))).toBe(true);
   });
   it("fails on a server-log finding and on an early server exit, even when every request was fine", async () => {
     const bad = await run({ fetchImpl: fakeApp().fetchImpl, finish: async () => ({ logText: `ok\n ${ERROR_MARKER} boom\n`, serverExit: null }) });
@@ -413,15 +413,15 @@ describe("runSmoke with the signed-in path", () => {
     return { auth, app, lines, run };
   };
 
-  it("adds ten checks to the 27, announces 37, and passes against an app that behaves", async () => {
+  it("adds twelve checks to the 28, announces 40, and passes against an app that behaves", async () => {
     const t = setup();
     const r = await t.run();
-    expect(SIGNED_IN_COUNT).toBe(10);
+    expect(SIGNED_IN_COUNT).toBe(12);
     expect(r.problems).toEqual([]);
     expect(r.exitCode).toBe(0);
-    expect(r.results).toHaveLength(37);
-    expect(t.lines[0]).toBe(`smoke: 37 checks against ${ORIGIN}`);
-    expect(t.lines.at(-1)).toContain("37 of 37 checks ok");
+    expect(r.results).toHaveLength(40);
+    expect(t.lines[0]).toBe(`smoke: 40 checks against ${ORIGIN}`);
+    expect(t.lines.at(-1)).toContain("40 of 40 checks ok");
   });
 
   it("runs them AFTER the public checks, from their own hop, which no other group uses", async () => {
@@ -437,17 +437,17 @@ describe("runSmoke with the signed-in path", () => {
     expect(t.app.calls.filter((c) => c.headers.get("x-forwarded-for") === signedInHop).length).toBeGreaterThanOrEqual(8);
   });
 
-  it("a run without signed-in details is the same 27 as before", async () => {
+  it("a run without signed-in details is the same 28 as before", async () => {
     const t = setup();
     const r = await t.run({ signedIn: undefined });
-    expect(r.results).toHaveLength(27);
-    expect(t.lines[0]).toBe(`smoke: 27 checks against ${ORIGIN}`);
+    expect(r.results).toHaveLength(28);
+    expect(t.lines[0]).toBe(`smoke: 28 checks against ${ORIGIN}`);
   });
 
-  it("a read-only run never signs in, even when asked: only the six GETs go out", async () => {
+  it("a read-only run never signs in, even when asked: only the seven GETs go out", async () => {
     const t = setup();
     const r = await t.run({ readOnly: true });
-    expect(r.results).toHaveLength(6);
+    expect(r.results).toHaveLength(7);
     expect(t.app.calls.every((c) => c.method === "GET")).toBe(true);
     expect(t.lines.join("\n")).not.toMatch(/s\d\d/);
   });
@@ -470,7 +470,7 @@ describe("runSmoke with the signed-in path", () => {
       const r = await t.run();
       expect(r.exitCode).toBe(1);
       expect(r.problems.join("\n")).toContain(`check_failed: ${id}`);
-      expect(r.results).toHaveLength(37);
+      expect(r.results).toHaveLength(40);
     });
   }
 
@@ -489,7 +489,7 @@ describe("runSmoke with the signed-in path", () => {
     let n = 0;
     const r = await t.run({ isAlive: () => ++n < 32 });
     expect(r.exitCode).toBe(1);
-    expect(r.results.length).toBeLessThan(37);
+    expect(r.results.length).toBeLessThan(40);
     expect(r.problems.join("\n")).toContain("count_mismatch");
   });
 });
@@ -531,7 +531,7 @@ describe("--base and where writes may go", () => {
     const app = fakeApp();
     const r = await runSmoke({ base: "https://app.example.com", readOnly: true, log: quiet, fetchImpl: app.fetchImpl });
     expect(r.exitCode).toBe(0);
-    expect(r.results.length).toBe(6);
+    expect(r.results.length).toBe(7);
     expect(app.calls.every((c) => c.method === "GET")).toBe(true);
   });
 });
@@ -755,11 +755,11 @@ describe("the image-only check i1", () => {
     const lines: string[] = [];
     const ok = await runSmoke({ base: ORIGIN, rng: seededRng(11), runId: "r1", fetchImpl: app.fetchImpl, log: (l) => lines.push(l), image: true });
     expect(IMAGE_CHECK_COUNT).toBe(1);
-    expect(ok.results).toHaveLength(28);
-    expect(lines[0]).toBe(`smoke: 28 checks against ${ORIGIN}`);
+    expect(ok.results).toHaveLength(29);
+    expect(lines[0]).toBe(`smoke: 29 checks against ${ORIGIN}`);
     expect(ok.exitCode).toBe(0);
     const readOnly = await runSmoke({ base: ORIGIN, rng: seededRng(11), runId: "r1", fetchImpl: app.fetchImpl, log: () => undefined, image: true, readOnly: true });
-    expect(readOnly.results).toHaveLength(7);
+    expect(readOnly.results).toHaveLength(8);
     const broken = fakeApp({ extra: ({ path }) => (path === "/login" ? new Response("<p>blank</p>", { status: 200 }) : undefined) });
     const red = await runSmoke({ base: ORIGIN, rng: seededRng(11), runId: "r1", fetchImpl: broken.fetchImpl, log: () => undefined, image: true });
     expect(red.exitCode).toBe(1);

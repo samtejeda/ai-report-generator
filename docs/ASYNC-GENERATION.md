@@ -1,6 +1,6 @@
 # Async report generation: design (plan only, nothing built)
 
-Status: **approved as a plan by Sam, 2026-12-29, with the planner's defaults for the open questions.** Slice 1 (this plan) is done; **slice 2 (migration 0021, the `jobs` schema, grants, trigger and the `generation_poll` read-limit key) is in review on `feat/jobs-async-migration`, applied to the scratch `test` branch only, not to `dev`.** Slices 3 to 7 are not built: no data layer, runner, route, flag or UI exists. Each slice below is its own PR. Written by the backend-builder (planning pass), checked against the repo by the supervising agent; the AWS and runtime facts marked "not verified" are still open.
+Status: **approved as a plan by Sam, 2026-12-29, with the planner's defaults for the open questions.** Built so far: slice 1 (this plan); slice 2 (migration 0021, the `jobs` schema, grants, trigger and the `generation_poll` read-limit key; merged, #235); slice 3 (data layer, `lib/db/generation-jobs.ts`, PR #236) and slice 4 (runner, `lib/reports/generation-runner.ts`, PR #237), both open; **slice 5 (the routes, the `GENERATION_ASYNC` flag, `API.md`, the smoke additions and the real-server run; on `feat/generation-async-routes`, stacked on #237) is built and in review.** Slices 6 and 7 are not built: no UI polls yet, and nothing was changed or run on staging. What the real-server run showed is in `docs/RUNBOOK.md`, "Async generation". Each slice below is its own PR. Written by the backend-builder (planning pass), checked against the repo by the supervising agent; the AWS and runtime facts marked "not verified" are still open.
 
 ## 1. Why, and the verdict
 
@@ -75,7 +75,7 @@ Next's self-hosting doc says `after()` is supported with `next start`; on SIGTER
 `POST` answers `202 {data:{status:"queued", pollAfterSeconds:2}}` under the flag. A new `GET /api/reports/{id}/generation` returns the report's latest job: `status`, `resultCode`, `failureCode`, `sectionId`, `version`, `missing`, `sensitive`, `flags`, `startedAt`.
 
 - Not `GET /state`: it is marked removable (decision 15) and reads versions, not jobs.
-- `guardedRoute`, roles owner, associate and admin with a grant, same report-visibility filter, same 404 for everything not visible; no job id in the URL.
+- `guardedRoute`, roles owner, associate and admin with a grant, same report-visibility filter, same 404 for everything not visible; no job id in the URL. Built in slice 5: `data` is the closed job view, or `null` when the report never had a job; it also works with the flag off.
 - Limit: `countRead` key `generation_poll`, 60 a minute per person (a migration widens the key CHECK, the 0020 pattern; also `READ_LIMIT_KEYS`).
 - **No audit row per poll** (extends decision 14).
 - Client: poll every 2 s for 30 s, then every 5 s; stop on a terminal status and refetch; after the lease plus a margin show "taking longer than expected, try again".

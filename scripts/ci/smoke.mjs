@@ -96,8 +96,8 @@ export async function runChecks({ base, checks, fetchImpl = fetch, log, isAlive 
     const answer = observed.status === null ? "no response" : String(observed.status);
     log(
       verdict.ok
-        ? `PASS ${check.id} ${check.method} ${check.path} -> ${answer}`
-        : `FAIL ${check.id} ${check.method} ${check.path} -> ${answer} (expected ${describeExpectation(check.expect)}) [${verdict.reason}]`,
+        ? `PASS ${check.id} ${check.method} ${check.label ?? check.path} -> ${answer}`
+        : `FAIL ${check.id} ${check.method} ${check.label ?? check.path} -> ${answer} (expected ${describeExpectation(check.expect)}) [${verdict.reason}]`,
     );
     results.push({ id: check.id, ok: verdict.ok, reason: verdict.reason });
   }
@@ -425,6 +425,8 @@ export async function main(argv) {
       BETTER_AUTH_URL: `http://localhost:${port}`,
       EMAIL_TRANSPORT: "disabled",
       INFERENCE_MODE: "stub",
+      // Only SMOKE_GENERATION_ASYNC=on turns the async generate route on for the pass; every other value (and none) is off.
+      GENERATION_ASYNC: process.env.SMOKE_GENERATION_ASYNC === "on" ? "on" : "off",
       OLLAMA_BASE_URL: "http://localhost:11434/v1",
       TRUSTED_PROXY_HOPS: "1",
       NEXT_TELEMETRY_DISABLED: "1",

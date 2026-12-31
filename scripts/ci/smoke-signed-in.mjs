@@ -1,6 +1,7 @@
 // The signed-in half of the smoke test (scripts/ci/smoke.mjs): a real sign-in with the authenticator code against
-// the built server, two authenticated requests, a sign-out, and proof that the session is gone. Ten checks, ids
-// s01 to s10, run after the 27 public checks and counted with them.
+// the built server, four authenticated requests, a sign-out, and proof that the session is gone. Twelve checks, ids
+// s01 to s12 (s11 and s12 were added later and run before the sign-out, so their ids are not in run order), run
+// after the 28 public checks and counted with them.
 //
 // WHY: the public checks never hold a session, so a break that only shows once someone is signed in (the #139 kind:
 // every request answers 500, or a wrapper that rejects a real cookie, or a sign-out that does not revoke) would pass.
@@ -17,10 +18,11 @@
 //
 // Pure of I/O except the injected `fetchImpl` and `countSessions`, so scripts/ci/smoke.test.ts runs all of it in the
 // required `checks` job against a fake server. Plain Node, no dependencies.
-import { applySetCookies, cookieHeader, describeExpectation, matchExpectation } from "./smoke-lib.mjs";
+import { applySetCookies, cookieHeader, describeExpectation, GENERATION_PROBE_ID, matchExpectation } from "./smoke-lib.mjs";
 import { totpCode } from "./totp.mjs";
 
-export const SIGNED_IN_IDS = ["s01", "s02", "s03", "s04", "s05", "s06", "s07", "s08", "s09", "s10"];
+/** In the order they run: s11 and s12 (async generation, added after the first ten) go before the sign-out. */
+export const SIGNED_IN_IDS = ["s01", "s02", "s03", "s04", "s05", "s06", "s11", "s12", "s07", "s08", "s09", "s10"];
 export const SIGNED_IN_COUNT = SIGNED_IN_IDS.length;
 
 export const SIGN_IN_PATH = "/api/auth/sign-in/email";
@@ -72,6 +74,15 @@ export function isRevokedPageAnswer({ status, location, text }) {
   return status === 200 && REDIRECT_DIGEST.test(text);
 }
 
+/** The fixed 404 of a route for a report that does not exist: `{ error: { code: "not_found" } }`. Any other 404 (a missing route) is not this. */
+export function isNotFoundAnswer(text) {
+  try {
+    return JSON.parse(text)?.error?.code === "not_found";
+  } catch {
+    return false;
+  }
+}
+
 /** `GET /api/clients` of a brand-new practice answers `{ data: [] , ...}`: the real read ran and sees nothing. */
 export function isEmptyClientList(text) {
   try {
@@ -89,7 +100,7 @@ export function isEmptyClientList(text) {
  *   log: (line: string) => void, fetchImpl?: typeof fetch, timeoutMs?: number,
  *   isAlive?: () => boolean, countSessions?: () => Promise<number>, now?: () => number,
  * }} io
- * @returns {Promise<{ id: string, ok: boolean, reason?: string }[]>} one result per step that ran (all ten unless the server died)
+ * @returns {Promise<{ id: string, ok: boolean, reason?: string }[]>} one result per step that ran (all twelve unless the server died)
  */
 export async function runSignedIn(io) {
   const { base, origin, hop, credentials, mask, log } = io;
@@ -125,30 +136,31 @@ export async function runSignedIn(io) {
   /** Learn a jar's values: from here on they are masked. */
   const learn = (/** @type {Map<string,string>} */ jar) => mask.add(...jar.values());
 
-  function record(id, method, path, expect, observed, bodyOk = true) {
+  /** `shown` is what the log line prints instead of the path (a made-up UUID would be masked to `***` as a token-like string). */
+  function record(id, method, path, expect, observed, bodyOk = true, shown = path) {
     const verdict = matchExpectation(expect, observed);
     const ok = verdict.ok && bodyOk;
     const reason = verdict.ok ? (bodyOk ? undefined : "body_mismatch") : verdict.reason;
     const answer = observed.status === null ? "no response" : String(observed.status);
     log(
       ok
-        ? `PASS ${id} ${method} ${path} -> ${answer}`
-        : `FAIL ${id} ${method} ${path} -> ${answer} (expected ${describeExpectation(expect)}) [${reason}]`,
+        ? `PASS ${id} ${method} ${shown} -> ${answer}`
+        : `FAIL ${id} ${method} ${shown} -> ${answer} (expected ${describeExpectation(expect)}) [${reason}]`,
     );
     results.push({ id, ok, reason });
     return ok;
   }
 
-  function skip(id, method, path, expect) {
-    log(`FAIL ${id} ${method} ${path} -> not sent (expected ${describeExpectation(expect)}) [skipped_after_failure]`);
+  function skip(id, method, path, expect, shown = path) {
+    log(`FAIL ${id} ${method} ${shown} -> not sent (expected ${describeExpectation(expect)}) [skipped_after_failure]`);
     results.push({ id, ok: false, reason: "skipped_after_failure" });
   }
 
   /** Runs a step unless an earlier one it needs failed, or the server died (the missing results are a count failure). */
-  async function step(id, method, path, expect, needs, run) {
+  async function step(id, method, path, expect, needs, run, shown = path) {
     if (!isAlive()) return false;
     if (!needs) {
-      skip(id, method, path, expect);
+      skip(id, method, path, expect, shown);
       return false;
     }
     return run();
@@ -212,6 +224,25 @@ export async function runSignedIn(io) {
     const r = await send({ method: "GET", path: "/api/clients", jar });
     return record("s06", "GET", "/api/clients", { status: 200 }, r, isEmptyClientList(r.text));
   });
+
+  // s11: the async-generation status route, signed in, for a report that does not exist: the fixed 404 of the real handler
+  // (guard, session, role, tenant read all ran). Works with GENERATION_ASYNC on or off.
+  const statusPath = `/api/reports/${GENERATION_PROBE_ID}/generation`;
+  const STATUS_SHOWN = "/api/reports/<made-up id>/generation";
+  await step("s11", "GET", statusPath, { status: 404 }, s04, async () => {
+    const r = await send({ method: "GET", path: statusPath, jar });
+    return record("s11", "GET", statusPath, { status: 404 }, r, isNotFoundAnswer(r.text), STATUS_SHOWN);
+  }, STATUS_SHOWN);
+
+  // s12: the generate route, signed in, for a report that does not exist: 404 through the whole route (own origin, session,
+  // role, the flag branch of the running server, the data layer), whichever way GENERATION_ASYNC is set. Nothing is
+  // created: the report is not visible, so no job, no model call and no audit row of a start.
+  const generatePath = `/api/reports/${GENERATION_PROBE_ID}/sections/${GENERATION_PROBE_ID}/generate`;
+  const GENERATE_SHOWN = "/api/reports/<made-up id>/sections/<made-up id>/generate";
+  await step("s12", "POST", generatePath, { status: 404 }, s04, async () => {
+    const r = await send({ method: "POST", path: generatePath, jar, body: {} });
+    return record("s12", "POST", generatePath, { status: 404 }, r, isNotFoundAnswer(r.text), GENERATE_SHOWN);
+  }, GENERATE_SHOWN);
 
   // s07: sign out.
   await step("s07", "POST", SIGN_OUT_PATH, { status: 200 }, s04, async () => {

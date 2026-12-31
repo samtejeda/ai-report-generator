@@ -46,3 +46,13 @@ export const BUSY_RETRY_SECONDS = 30;
  * the route does not reach into lib/ai; a test keeps the two equal). Long notes degrade a small model.
  */
 export const MAX_NOTES_CHARS = 20_000;
+
+/**
+ * Async generation (GENERATION_ASYNC=on, docs/ASYNC-GENERATION.md): the `pollAfterSeconds` the 202 answer tells the
+ * page to wait before its first poll, and the per-person ceiling on GET /api/reports/{id}/generation (counted in
+ * read_limit_counters under the key `generation_poll`, a fixed database minute, so up to twice that can pass across
+ * a minute boundary). The page polls every 2 s for 30 s and then every 5 s, about 30 a minute at its fastest.
+ * API.md quotes both numbers; lib/reports/generate-async.test.ts keeps the two equal.
+ */
+export const GENERATION_POLL_AFTER_SECONDS = 2;
+export const GENERATION_POLLS_PER_MINUTE = 60;
