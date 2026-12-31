@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createBedrockClient, SdkMissingError, type BedrockSdk } from "./bedrock";
 
 function fakeSdk(response: unknown) {
@@ -52,10 +52,11 @@ describe("createBedrockClient", () => {
   });
 
   it("says plainly when the SDK package is not installed", async () => {
-    // In this repository it is not a dependency, so loading it by name fails (if someone installs it, this test still passes through the fake above).
-    await expect(createBedrockClient({ region: "us-east-2" }).catch((e: unknown) => {
-      if (e instanceof SdkMissingError) throw e;
-      return "installed";
-    })).rejects.toBeInstanceOf(SdkMissingError);
+    // It is a devDependency, so it is present here but not after `npm ci --omit=dev`: make loading it by name fail.
+    vi.doMock("@aws-sdk/client-bedrock-runtime", () => {
+      throw new Error("not installed");
+    });
+    await expect(createBedrockClient({ region: "us-east-2" })).rejects.toBeInstanceOf(SdkMissingError);
+    vi.doUnmock("@aws-sdk/client-bedrock-runtime");
   });
 });
