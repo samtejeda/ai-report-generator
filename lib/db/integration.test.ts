@@ -1,10 +1,14 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { eq, getTableName, sql } from "drizzle-orm";
-import { Pool } from "@neondatabase/serverless";
+import { and, eq, getTableName, sql } from "drizzle-orm";
+import { Client, Pool } from "@neondatabase/serverless";
 import { drizzle, type NeonDatabase } from "drizzle-orm/neon-serverless";
 import * as schema from "./schema";
 import { loadActivePrompt, loadPromptById } from "@/lib/ai/prompt-loader";
 import { TENANT_TABLES, tenantDb } from "./tenant";
+import type { SessionContext } from "@/lib/auth/session";
+import { BUSY_RETRY_SECONDS, GENERATION_LEASE_SECONDS, MAX_STARTS_PER_ORGANIZATION, MAX_STARTS_PER_USER, RATE_WINDOW_SECONDS } from "@/lib/reports/generation-limits";
+import { generationConfigKey } from "@/lib/reports/job-config-key";
+import { claimJob, enqueueGeneration, failJob, finishJob, heartbeatJob, isActiveJobConflict, readLatestGenerationJob, verifyJobConfig, type EnqueueInput } from "./generation-jobs";
 
 // Integration tests against a scratch Neon branch (D7: the `test` branch of the dev
 // project). They need TEST_* variables from .env.test.local (gitignored) and are skipped
@@ -1605,6 +1609,821 @@ describe.skipIf(!ENABLED)("database integration (Neon test branch)", () => {
         expect(Number((await owner.execute(sql`select count(*)::int as n from jobs where id = ${live.id}`)).rows[0].n)).toBe(0);
         // Another practice's jobs are untouched.
         expect(Number((await owner.execute(sql`select count(*)::int as n from jobs where organization_id = ${B.orgId}`)).rows[0].n)).toBeGreaterThan(0);
+      });
+    });
+  });
+
+  describe("async generation data layer (lib/db/generation-jobs.ts; docs/ASYNC-GENERATION.md, slice 3)", () => {
+    // The data functions run as the app_runtime login (`app`), exactly as production would, against fresh practices of
+    // their own (each person may start only 10 generations per 10 minutes, a practice 30, and two at once). Fixtures are
+    // written by the table owner. Nothing calls these functions from the app yet. Synthetic data only.
+    const ENDPOINT = "https://jobs-box.synthtail.ts.net";
+    const OLD = GENERATION_LEASE_SECONDS + 120; // well past the lease, so clock skew cannot matter
+    const FRESH = 20;
+    const tag = () => crypto.randomUUID().slice(0, 8);
+    const KEY = "d".repeat(64);
+
+    type Practice = {
+      orgId: string;
+      owner: SessionContext;
+      assoc: SessionContext;
+      assoc2: SessionContext;
+      admin: SessionContext; // granted client 1
+      adminNoGrant: SessionContext;
+      clientId: string;
+      client2Id: string;
+      templateId: string;
+      promptId: string;
+    };
+
+    const session = (orgId: string, userId: string, role: SessionContext["role"]): SessionContext => ({ userId, organizationId: orgId, role, signedInAt: new Date() });
+
+    async function practice(label: string, o: { endpoint?: string | null; modelConfig?: unknown } = {}): Promise<Practice> {
+      const [org] = await owner.insert(schema.organizations).values({ name: `Synthetic Org jobs-${label}-${tag()}` }).returning();
+      const endpoint = o.endpoint === undefined ? ENDPOINT : o.endpoint;
+      if (endpoint || o.modelConfig !== undefined) {
+        await owner
+          .update(schema.organizations)
+          .set({ ...(endpoint ? { inferenceEndpoint: endpoint } : {}), ...(o.modelConfig !== undefined ? { modelConfig: o.modelConfig as never } : {}) })
+          .where(eq(schema.organizations.id, org.id));
+      }
+      const t = tenantDb({ organizationId: org.id }, owner);
+      const person = async (name: string, role: "owner" | "associate" | "admin") => {
+        const [u] = await t.insert(schema.users, { email: `${name}-${tag()}-${org.id}@example.test`, displayName: `Synthetic ${name}`, role });
+        return session(org.id, u.id, role);
+      };
+      const [own, assoc, assoc2, admin, adminNoGrant] = [await person("owner", "owner"), await person("assoc", "associate"), await person("assoc2", "associate"), await person("admin", "admin"), await person("admin2", "admin")];
+      const [tpl] = await t.insert(schema.reportTemplates, { slug: "psychoed", name: "Synthetic template", structure: { sections: [] } });
+      const [prompt] = await t.insert(schema.methodologyPrompts, { templateId: tpl.id, versionNumber: 1, content: { note: "synthetic placeholder" }, notes: "synthetic", createdByUserId: own.userId });
+      await t.update(schema.reportTemplates, tpl.id, { activeMethodologyPromptId: prompt.id });
+      const [c1] = await t.insert(schema.clients, { displayName: `Synthetic Client ${tag()}` });
+      const [c2] = await t.insert(schema.clients, { displayName: `Synthetic Client ${tag()}` });
+      await t.insert(schema.clientAssignments, [
+        { clientId: c1.id, userId: assoc.userId, assignedByUserId: own.userId },
+        { clientId: c1.id, userId: admin.userId, assignedByUserId: own.userId },
+        { clientId: c2.id, userId: assoc2.userId, assignedByUserId: own.userId },
+      ]);
+      return { orgId: org.id, owner: own, assoc, assoc2, admin, adminNoGrant, clientId: c1.id, client2Id: c2.id, templateId: tpl.id, promptId: prompt.id };
+    }
+
+    /** A report with two prose sections. `notes` stores session notes (synthetic); `versions` gives section 1 that many AI versions (the last is `human_edit` when `edited`). */
+    async function report(
+      p: Practice,
+      o: { clientId?: string; status?: typeof schema.reports.$inferSelect.status; statusBefore?: "draft" | "error" | "generated"; ageSeconds?: number; notes?: boolean; versions?: number; edited?: boolean } = {},
+    ) {
+      const status = o.status ?? "draft";
+      const [r] = await owner
+        .insert(schema.reports)
+        .values({
+          organizationId: p.orgId,
+          clientId: o.clientId ?? p.clientId,
+          templateId: p.templateId,
+          methodologyPromptId: p.promptId,
+          createdByUserId: p.owner.userId,
+          // A finalized report accepts no new version, so it is finalized last (below).
+          status: status === "finalized" ? "generated" : status,
+          statusBeforeGeneration: o.statusBefore ?? null,
+          // An old report is set at insert (an UPDATE would be re-stamped by the trigger), as the generation suites do.
+          ...(o.ageSeconds ? { updatedAt: new Date(Date.now() - o.ageSeconds * 1000) } : {}),
+        })
+        .returning();
+      const sections = await owner
+        .insert(schema.reportSections)
+        .values([1, 2].map((position) => ({ organizationId: p.orgId, reportId: r.id, sectionKey: `s${position}`, sectionType: "prose" as const, position })))
+        .returning();
+      sections.sort((a, b) => a.position - b.position);
+      for (let n = 1; n <= (o.versions ?? 0); n++) {
+        const human = o.edited && n === o.versions;
+        await owner.insert(schema.reportVersions).values({
+          organizationId: p.orgId, reportId: r.id, sectionId: sections[0].id, versionNumber: n,
+          editType: human ? "human_edit" : n === 1 ? "ai_generated" : "ai_regenerated_section",
+          content: { text: `synthetic text ${n}` }, createdByUserId: human ? p.owner.userId : null,
+        });
+      }
+      if (o.notes) await owner.insert(schema.reportNotes).values({ organizationId: p.orgId, reportId: r.id, content: "synthetic session notes", createdByUserId: p.owner.userId });
+      if (status === "finalized") await owner.update(schema.reports).set({ status: "finalized", finalizedAt: new Date() }).where(eq(schema.reports.id, r.id));
+      return { reportId: r.id, sectionId: sections[0].id, section2Id: sections[1].id };
+    }
+
+    const target = (r: { reportId: string; sectionId: string }, o: Partial<EnqueueInput> = {}): EnqueueInput => ({ reportId: r.reportId, sectionId: r.sectionId, baseVersion: 0, replaceEdited: false, confirm: false, mode: "real", ...o });
+    const enqueue = (who: SessionContext, r: { reportId: string; sectionId: string }, o: Partial<EnqueueInput> = {}) => enqueueGeneration(who, target(r, o), app);
+
+    const jobsOf = (reportId: string) => owner.select().from(schema.jobs).where(eq(schema.jobs.resourceId, reportId));
+    const startedRows = (orgId: string, reportId?: string) =>
+      owner.select().from(schema.auditLog).where(and(eq(schema.auditLog.organizationId, orgId), eq(schema.auditLog.action, "report.generation_started"), reportId ? eq(schema.auditLog.resourceId, reportId) : undefined));
+    const failedRows = (reportId: string) => owner.select().from(schema.auditLog).where(and(eq(schema.auditLog.resourceId, reportId), eq(schema.auditLog.action, "report.generation_failed")));
+    const reportOf = async (id: string) => (await owner.select().from(schema.reports).where(eq(schema.reports.id, id)))[0];
+    const jobRow = async (id: string) => (await owner.select().from(schema.jobs).where(eq(schema.jobs.id, id)))[0];
+    const ctxOf = (p: Practice) => ({ organizationId: p.orgId });
+
+    /** Ledger rows the way real starts write them (the owner connection may insert, never change, audit rows). */
+    async function seedStarts(orgId: string, n: number, o: { actor?: string; ageSeconds?: number } = {}) {
+      await owner.insert(schema.auditLog).values(
+        Array.from({ length: n }, () => ({
+          organizationId: orgId, actorUserId: o.actor ?? crypto.randomUUID(), action: "report.generation_started", resourceType: "report_generation",
+          resourceId: crypto.randomUUID(), metadata: { role: "owner" }, createdAt: new Date(Date.now() - (o.ageSeconds ?? 0) * 1000),
+        })),
+      );
+    }
+
+    /** A job row as the table owner (the app never writes one except through enqueue), `ageSeconds` old on the database clock. */
+    async function seedJob(p: Practice, r: { reportId: string; sectionId: string }, o: { status?: "queued" | "running"; ageSeconds?: number; mode?: "stub" | "real"; baseVersion?: number } = {}) {
+      const [job] = await owner
+        .insert(schema.jobs)
+        .values({
+          organizationId: p.orgId, type: "generate_section", resourceType: "report", resourceId: r.reportId, sectionId: r.sectionId, baseVersion: o.baseVersion ?? 0,
+          replaceEdited: false, confirm: false, requestedByUserId: p.owner.userId, mode: o.mode ?? "real", configKey: KEY,
+        })
+        .returning();
+      const age = o.ageSeconds ?? FRESH;
+      if (o.status === "running") {
+        await owner.execute(sql`update jobs set status = 'running', locked_at = now() - make_interval(secs => ${age}), heartbeat_at = now() - make_interval(secs => ${age}), attempts = 1 where id = ${job.id}`);
+      }
+      await owner.execute(sql`update jobs set created_at = now() - make_interval(secs => ${age}) where id = ${job.id}`);
+      return job;
+    }
+
+    /** What a call changed in the database: no job and no started row for this report. */
+    async function expectNothingWritten(p: Practice, r: { reportId: string }, before = { jobs: 0, started: 0 }) {
+      expect(await jobsOf(r.reportId)).toHaveLength(before.jobs);
+      expect(await startedRows(p.orgId, r.reportId)).toHaveLength(before.started);
+    }
+
+    describe("enqueue", () => {
+      it("real mode: writes the started audit row and the job in ONE transaction, and leaves the report untouched", async () => {
+        const P = await practice("happy");
+        const r = await report(P, { notes: true });
+        const before = await reportOf(r.reportId);
+        const res = await enqueue(P.owner, r);
+        expect(res).toEqual({ ok: true, jobId: expect.any(String), fromStatus: "draft" });
+        if (!res.ok) return;
+
+        const [job] = await jobsOf(r.reportId);
+        expect(job).toMatchObject({
+          id: res.jobId, organizationId: P.orgId, type: "generate_section", status: "queued", resourceType: "report", resourceId: r.reportId, sectionId: r.sectionId,
+          baseVersion: 0, replaceEdited: false, confirm: false, requestedByUserId: P.owner.userId, mode: "real", attempts: 0,
+          lockedAt: null, heartbeatAt: null, resultCode: null, failureCode: null, resultVersionId: null, missing: null, sensitive: null, flags: null, lastError: null, payload: {},
+        });
+        const org = (await owner.select().from(schema.organizations).where(eq(schema.organizations.id, P.orgId)))[0];
+        expect(job.configKey).toBe(generationConfigKey(org.inferenceEndpoint, org.modelConfig));
+        expect(job.configKey).toMatch(/^[0-9a-f]{64}$/);
+
+        const started = await startedRows(P.orgId, r.reportId);
+        expect(started).toHaveLength(1);
+        expect(started[0]).toMatchObject({ actorUserId: P.owner.userId, outcome: "success", resourceType: "report_generation", requestId: null, metadata: { role: "owner", mode: "real", from_status: "draft" } });
+        // One transaction: both rows carry the same transaction id.
+        const x = await owner.execute(sql`select (select xmin::text from jobs where id = ${job.id}) as j, (select xmin::text from audit_log where id = ${started[0].id}) as a`);
+        expect(x.rows[0].j).toBe(x.rows[0].a);
+
+        const after = await reportOf(r.reportId);
+        expect(after).toMatchObject({ status: "draft", statusBeforeGeneration: null });
+        expect(after.updatedAt.getTime()).toBe(before.updatedAt.getTime());
+        // The job and the audit row hold no notes text and nothing but ids and closed values.
+        expect(JSON.stringify([job, started[0].metadata])).not.toContain("synthetic session notes");
+      });
+
+      it("stub mode needs no stored notes (it sends no client data), and is recorded as stub", async () => {
+        const P = await practice("stub");
+        const r = await report(P); // no notes
+        const res = await enqueue(P.owner, r, { mode: "stub" });
+        expect(res.ok).toBe(true);
+        expect((await jobsOf(r.reportId))[0].mode).toBe("stub");
+        expect((await startedRows(P.orgId, r.reportId))[0].metadata).toMatchObject({ mode: "stub" });
+      });
+
+      it("an associate who may see the client can enqueue (as themselves); the job records who asked", async () => {
+        const P = await practice("assoc");
+        const r = await report(P, { notes: true });
+        const res = await enqueue(P.assoc, r);
+        expect(res.ok).toBe(true);
+        expect((await jobsOf(r.reportId))[0].requestedByUserId).toBe(P.assoc.userId);
+        expect((await startedRows(P.orgId, r.reportId))[0]).toMatchObject({ actorUserId: P.assoc.userId, metadata: { role: "associate" } });
+      });
+
+      it("regenerate: on a generated report, names the version the person saw and records it; the report is untouched", async () => {
+        const P = await practice("regen");
+        const r = await report(P, { status: "generated", notes: true, versions: 1 });
+        const res = await enqueue(P.owner, r, { baseVersion: 1 });
+        expect(res).toMatchObject({ ok: true, fromStatus: "generated" });
+        expect((await jobsOf(r.reportId))[0]).toMatchObject({ baseVersion: 1, replaceEdited: false });
+        expect(await reportOf(r.reportId)).toMatchObject({ status: "generated", statusBeforeGeneration: null });
+        // A section that moved on (or a wrong version) is a conflict and nothing is written.
+        const other = await report(P, { status: "generated", notes: true, versions: 1 });
+        expect(await enqueue(P.owner, other, { baseVersion: 0 })).toEqual({ ok: false, reason: "not_generatable" });
+        expect(await enqueue(P.owner, other, { baseVersion: 2 })).toEqual({ ok: false, reason: "not_generatable" });
+        await expectNothingWritten(P, other);
+      });
+
+      it("a person's own edit is replaced only with replaceEdited: otherwise edited_text, with no job and no quota spent", async () => {
+        const P = await practice("edited");
+        const r = await report(P, { status: "generated", notes: true, versions: 2, edited: true });
+        expect(await enqueue(P.owner, r, { baseVersion: 2 })).toEqual({ ok: false, reason: "edited_text" });
+        await expectNothingWritten(P, r);
+        expect(await enqueue(P.owner, r, { baseVersion: 2, replaceEdited: true })).toMatchObject({ ok: true });
+        expect((await jobsOf(r.reportId))[0]).toMatchObject({ baseVersion: 2, replaceEdited: true });
+      });
+
+      it("text on a draft or error report is never regenerated (409), and a finalized report is refused: no job, no row", async () => {
+        const P = await practice("states");
+        const draftWithText = await report(P, { notes: true, versions: 1 });
+        expect(await enqueue(P.owner, draftWithText, { baseVersion: 1 })).toEqual({ ok: false, reason: "not_generatable" });
+        const errored = await report(P, { status: "error", notes: true, versions: 1 });
+        expect(await enqueue(P.owner, errored, { baseVersion: 1 })).toEqual({ ok: false, reason: "not_generatable" });
+        const finalized = await report(P, { status: "finalized", versions: 1 });
+        expect(await enqueue(P.owner, finalized, { baseVersion: 1 })).toEqual({ ok: false, reason: "not_generatable" });
+        // A finalized report is a conflict even with no notes stored (the state is asked before the notes).
+        for (const r of [draftWithText, errored, finalized]) await expectNothingWritten(P, r);
+        expect(await startedRows(P.orgId)).toHaveLength(0);
+      });
+
+      it("a structured section is refused, and so is a section id from another report", async () => {
+        const P = await practice("sections");
+        const r = await report(P, { notes: true });
+        const other = await report(P, { notes: true });
+        expect(await enqueue(P.owner, { reportId: r.reportId, sectionId: other.sectionId })).toEqual({ ok: false, reason: "not_found" });
+        await owner.update(schema.reportSections).set({ sectionType: "structured" }).where(eq(schema.reportSections.id, r.sectionId));
+        expect(await enqueue(P.owner, r)).toEqual({ ok: false, reason: "not_generatable" });
+        await expectNothingWritten(P, r);
+        await expectNothingWritten(P, other);
+      });
+
+      it("no configured endpoint, or an unusable model_config, is a 409-style refusal (not_configured): no job, no row, no default", async () => {
+        const none = await practice("noendpoint", { endpoint: null });
+        const r1 = await report(none, { notes: true });
+        expect(await enqueue(none.owner, r1)).toEqual({ ok: false, reason: "not_configured" });
+        expect(await enqueue(none.owner, r1, { mode: "stub" })).toEqual({ ok: false, reason: "not_configured" });
+        await expectNothingWritten(none, r1);
+
+        const badConfig = await practice("badconfig", { modelConfig: { stub: 5 } });
+        const r2 = await report(badConfig, { notes: true });
+        expect(await enqueue(badConfig.owner, r2)).toEqual({ ok: false, reason: "not_configured" });
+        await expectNothingWritten(badConfig, r2);
+      });
+
+      it("an endpoint outside the allow-list cannot even be stored (the database CHECK is the first line; inferenceBaseUrl is the second)", async () => {
+        const P = await practice("allowlist");
+        for (const bad of ["https://evil.example.com", "http://box.synthtail.ts.net", "https://169.254.169.254", "https://box.synthtail.ts.net.evil.com"]) {
+          await expectPgError(owner.update(schema.organizations).set({ inferenceEndpoint: bad }).where(eq(schema.organizations.id, P.orgId)), CHECK_VIOLATION);
+        }
+        const [org] = await owner.select().from(schema.organizations).where(eq(schema.organizations.id, P.orgId));
+        expect(org.inferenceEndpoint).toBe(ENDPOINT);
+      });
+
+      it("real mode with no stored notes: notes_missing, with no job and no row; stub mode is unaffected", async () => {
+        const P = await practice("nonotes");
+        const r = await report(P);
+        expect(await enqueue(P.owner, r)).toEqual({ ok: false, reason: "notes_missing" });
+        await expectNothingWritten(P, r);
+        // Deleting the notes later is the same refusal.
+        await owner.insert(schema.reportNotes).values({ organizationId: P.orgId, reportId: r.reportId, content: "synthetic session notes", createdByUserId: P.owner.userId });
+        await owner.delete(schema.reportNotes).where(eq(schema.reportNotes.reportId, r.reportId));
+        expect(await enqueue(P.owner, r)).toEqual({ ok: false, reason: "notes_missing" });
+      });
+
+      it("the per-person limit (10 starts in 10 minutes) counts the started rows; a colleague is unaffected", async () => {
+        const P = await practice("limit-person");
+        await seedStarts(P.orgId, MAX_STARTS_PER_USER, { actor: P.owner.userId });
+        const r = await report(P, { notes: true });
+        const refused = await enqueue(P.owner, r);
+        expect(refused).toMatchObject({ ok: false, reason: "rate_limited" });
+        if (!refused.ok && refused.reason === "rate_limited") {
+          expect(refused.retryAfterSeconds).toBeGreaterThanOrEqual(1);
+          expect(refused.retryAfterSeconds).toBeLessThanOrEqual(RATE_WINDOW_SECONDS);
+        }
+        await expectNothingWritten(P, r);
+        expect(await enqueue(P.assoc, r)).toMatchObject({ ok: true });
+      });
+
+      it("one start fewer than the limit passes, and the start it writes is what the next request is counted against", async () => {
+        const P = await practice("limit-edge");
+        await seedStarts(P.orgId, MAX_STARTS_PER_USER - 1, { actor: P.owner.userId });
+        const a = await report(P, { notes: true });
+        const b = await report(P, { notes: true });
+        expect(await enqueue(P.owner, a)).toMatchObject({ ok: true });
+        expect(await enqueue(P.owner, b)).toMatchObject({ ok: false, reason: "rate_limited" });
+        await expectNothingWritten(P, b);
+      });
+
+      it("the per-practice limit (30 starts in 10 minutes) counts every person's; starts older than the window do not count", async () => {
+        const P = await practice("limit-org");
+        await seedStarts(P.orgId, MAX_STARTS_PER_ORGANIZATION, { ageSeconds: RATE_WINDOW_SECONDS + 120 });
+        const r = await report(P, { notes: true });
+        expect(await enqueue(P.owner, r)).toMatchObject({ ok: true });
+        const r2 = await report(P, { notes: true });
+        await seedStarts(P.orgId, MAX_STARTS_PER_ORGANIZATION - 1); // with the real start above this is 30 inside the window
+        expect(await enqueue(P.assoc, r2)).toMatchObject({ ok: false, reason: "rate_limited" });
+        await expectNothingWritten(P, r2);
+      });
+
+      it("at most 2 running per practice: queued and running jobs count, and a report that is generating counts once even with a job", async () => {
+        const P = await practice("cap");
+        const [a, b, c] = [await report(P, { notes: true }), await report(P, { notes: true }), await report(P, { notes: true })];
+        expect(await enqueue(P.owner, a)).toMatchObject({ ok: true });
+        expect(await enqueue(P.owner, b)).toMatchObject({ ok: true });
+        expect(await enqueue(P.owner, c)).toEqual({ ok: false, reason: "busy", retryAfterSeconds: BUSY_RETRY_SECONDS });
+        await expectNothingWritten(P, c);
+
+        const Q = await practice("cap2");
+        const [x, y, z] = [await report(Q, { notes: true }), await report(Q, { notes: true }), await report(Q, { notes: true })];
+        const first = await enqueue(Q.owner, x);
+        if (!first.ok) throw new Error("setup");
+        expect((await claimJob(ctxOf(Q), first.jobId, app)).ok).toBe(true);
+        await owner.update(schema.reports).set({ status: "generating" }).where(eq(schema.reports.id, x.reportId)); // the run's own claim: one practice slot, not two
+        expect(await enqueue(Q.owner, y)).toMatchObject({ ok: true });
+        expect(await enqueue(Q.owner, z)).toMatchObject({ ok: false, reason: "busy" });
+      });
+
+      it("a generating report with no job counts toward the cap, an abandoned one does not", async () => {
+        const P = await practice("cap-reports");
+        await report(P, { status: "generating", statusBefore: "draft" });
+        await report(P, { status: "generating", statusBefore: "draft", ageSeconds: OLD }); // abandoned: not live
+        const a = await report(P, { notes: true });
+        const b = await report(P, { notes: true });
+        expect(await enqueue(P.owner, a)).toMatchObject({ ok: true }); // one live generating + this = 2
+        expect(await enqueue(P.owner, b)).toMatchObject({ ok: false, reason: "busy" });
+      });
+
+      it("an abandoned job does not count toward the cap either", async () => {
+        const P = await practice("cap-stale");
+        const a = await report(P, { notes: true });
+        const b = await report(P, { notes: true });
+        const c = await report(P, { notes: true });
+        await seedJob(P, a, { ageSeconds: OLD });
+        await seedJob(P, b, { status: "running", ageSeconds: OLD });
+        expect(await enqueue(P.owner, c)).toMatchObject({ ok: true });
+      });
+
+      it("a report the person cannot see is the same not_found as one that does not exist, and costs no quota", async () => {
+        const P = await practice("invisible");
+        const r = await report(P, { notes: true }); // client 1: assoc2 has no assignment to it
+        const missing = { reportId: crypto.randomUUID(), sectionId: crypto.randomUUID() };
+        const notSeen = await enqueue(P.assoc2, r);
+        expect(notSeen).toEqual({ ok: false, reason: "not_found" });
+        expect(notSeen).toEqual(await enqueue(P.assoc2, missing));
+        expect(await enqueue(P.owner, missing)).toEqual({ ok: false, reason: "not_found" });
+        await expectNothingWritten(P, r);
+        expect(await startedRows(P.orgId)).toHaveLength(0);
+        // A report of a soft-deleted client is not visible either.
+        const gone = await report(P, { clientId: P.client2Id, notes: true });
+        await tenantDb({ organizationId: P.orgId }, owner).softDelete(schema.clients, P.client2Id);
+        expect(await enqueue(P.owner, gone)).toEqual({ ok: false, reason: "not_found" });
+        await expectNothingWritten(P, gone);
+      });
+
+      it("cross-tenant: practice B cannot enqueue against practice A's report or section, and nothing is written in either practice", async () => {
+        const PA = await practice("xa");
+        const PB = await practice("xb");
+        const ra = await report(PA, { notes: true });
+        const rb = await report(PB, { notes: true });
+        expect(await enqueue(PB.owner, ra)).toEqual({ ok: false, reason: "not_found" });
+        expect(await enqueue(PB.owner, { reportId: rb.reportId, sectionId: ra.sectionId })).toEqual({ ok: false, reason: "not_found" });
+        expect(await enqueue(PB.owner, { reportId: ra.reportId, sectionId: rb.sectionId })).toEqual({ ok: false, reason: "not_found" });
+        await expectNothingWritten(PA, ra);
+        await expectNothingWritten(PB, rb);
+        expect(await startedRows(PA.orgId)).toHaveLength(0);
+        expect(await startedRows(PB.orgId)).toHaveLength(0);
+        // B's own enqueue works and leaves A's report alone.
+        expect(await enqueue(PB.owner, rb)).toMatchObject({ ok: true });
+        expect(await jobsOf(ra.reportId)).toHaveLength(0);
+      });
+
+      it("a second request for a report that already has an active job is the 409 conflict (not_generatable), for the same or another section, and writes nothing", async () => {
+        const P = await practice("dup");
+        const r = await report(P, { notes: true });
+        const first = await enqueue(P.owner, r);
+        expect(first.ok).toBe(true);
+        expect(await enqueue(P.owner, r)).toEqual({ ok: false, reason: "not_generatable" });
+        expect(await enqueue(P.assoc, { reportId: r.reportId, sectionId: r.section2Id })).toEqual({ ok: false, reason: "not_generatable" });
+        expect(await jobsOf(r.reportId)).toHaveLength(1);
+        expect(await startedRows(P.orgId, r.reportId)).toHaveLength(1);
+      });
+
+      it("the double-claim race: simultaneous enqueues for one report give exactly one job, one started row and the rest 409", async () => {
+        const P = await practice("race");
+        const r = await report(P, { notes: true });
+        const results = await Promise.all([enqueue(P.owner, r), enqueue(P.assoc, r), enqueue(P.owner, r), enqueue(P.assoc, r)]);
+        expect(results.filter((x) => x.ok)).toHaveLength(1);
+        expect(results.filter((x) => !x.ok)).toEqual(Array(3).fill({ ok: false, reason: "not_generatable" }));
+        expect(await jobsOf(r.reportId)).toHaveLength(1);
+        expect(await startedRows(P.orgId, r.reportId)).toHaveLength(1);
+      });
+
+      it("the unique index is the backstop behind the lock: a raw second active job is a unique violation, which is what the 409 mapping reads", async () => {
+        const P = await practice("backstop");
+        const r = await report(P, { notes: true });
+        await seedJob(P, r);
+        const err = await seedJob(P, r).catch((e: unknown) => e);
+        expect(pgCode(err)).toBe(UNIQUE_VIOLATION);
+        expect(isActiveJobConflict(err)).toBe(true);
+      });
+
+      it("fail closed: if the audit write fails there is no job, and if the job write fails the audit row is rolled back with it", async () => {
+        const P = await practice("failclosed");
+        const r = await report(P, { notes: true });
+        const failingOn = (tableName: string) =>
+          new Proxy(app, {
+            get(db, prop) {
+              if (prop !== "transaction") {
+                const v = Reflect.get(db, prop);
+                return typeof v === "function" ? v.bind(db) : v;
+              }
+              return (cb: (tx: AppDb) => Promise<unknown>, config?: never) =>
+                db.transaction(
+                  (tx) =>
+                    cb(
+                      new Proxy(tx, {
+                        get(inner, p) {
+                          const v = Reflect.get(inner, p);
+                          if (p === "insert") {
+                            return (table: Parameters<typeof tx.insert>[0]) => {
+                              if (getTableName(table) === tableName) throw new Error("synthetic write failure");
+                              return inner.insert(table);
+                            };
+                          }
+                          return typeof v === "function" ? v.bind(inner) : v;
+                        },
+                      }) as AppDb,
+                    ),
+                  config,
+                );
+            },
+          }) as AppDb;
+
+        await expect(enqueueGeneration(P.owner, target(r), failingOn("audit_log"))).rejects.toThrow("synthetic write failure");
+        await expectNothingWritten(P, r);
+        await expect(enqueueGeneration(P.owner, target(r), failingOn("jobs"))).rejects.toThrow("synthetic write failure");
+        await expectNothingWritten(P, r); // the started row written first was rolled back with the failed job write
+        expect(await enqueue(P.owner, r)).toMatchObject({ ok: true }); // and nothing is stuck: the same request works
+      });
+    });
+
+    describe("lease reclaim (the write happens at the next enqueue, never in a read)", () => {
+      it("an abandoned running job AND an abandoned generating report: the job is closed interrupted, the report goes back to generated with a stale failure row, and the new job is queued", async () => {
+        const P = await practice("reclaim");
+        const r = await report(P, { status: "generating", statusBefore: "generated", ageSeconds: OLD, notes: true, versions: 1 });
+        const old = await seedJob(P, r, { status: "running", ageSeconds: OLD, baseVersion: 1 });
+        const res = await enqueue(P.owner, r, { baseVersion: 1 });
+        expect(res).toMatchObject({ ok: true, fromStatus: "generated" });
+
+        expect(await jobRow(old.id)).toMatchObject({ status: "failed", resultCode: "failed", failureCode: "interrupted", resultVersionId: null, missing: null, sensitive: null, flags: null });
+        expect(await reportOf(r.reportId)).toMatchObject({ status: "generated", statusBeforeGeneration: null });
+        const failed = await failedRows(r.reportId);
+        expect(failed).toHaveLength(1);
+        expect(failed[0]).toMatchObject({ outcome: "failure", actorUserId: P.owner.userId, metadata: { reason: "stale", role: "owner", from_status: "generated" } });
+        expect(await jobsOf(r.reportId)).toHaveLength(2);
+        expect(res.ok && (await jobRow(res.jobId)).status).toBe("queued");
+        expect(await startedRows(P.orgId, r.reportId)).toHaveLength(1);
+        // The text the report had is untouched.
+        expect(await owner.select().from(schema.reportVersions).where(eq(schema.reportVersions.reportId, r.reportId))).toHaveLength(1);
+      });
+
+      it("a report that started from draft goes to error when reclaimed", async () => {
+        const P = await practice("reclaim-draft");
+        const r = await report(P, { status: "generating", statusBefore: "draft", ageSeconds: OLD, notes: true });
+        const old = await seedJob(P, r, { status: "running", ageSeconds: OLD });
+        // Reclaimed to error, which is generatable: the same request goes through.
+        expect(await enqueue(P.owner, r)).toMatchObject({ ok: true, fromStatus: "error" });
+        expect((await jobRow(old.id)).failureCode).toBe("interrupted");
+        expect((await failedRows(r.reportId))[0].metadata).toMatchObject({ reason: "stale", from_status: "draft" });
+        expect((await reportOf(r.reportId)).status).toBe("error");
+      });
+
+      it("an abandoned job whose run died before it claimed the report: the job is closed, the report was never touched, the request goes through", async () => {
+        const P = await practice("reclaim-preclaim");
+        const r = await report(P, { notes: true });
+        const old = await seedJob(P, r, { status: "running", ageSeconds: OLD });
+        expect(await enqueue(P.owner, r)).toMatchObject({ ok: true, fromStatus: "draft" });
+        expect(await jobRow(old.id)).toMatchObject({ status: "failed", failureCode: "interrupted" });
+        expect(await failedRows(r.reportId)).toHaveLength(0); // same as the sync path: a death before the claim leaves no failure row
+        expect(await reportOf(r.reportId)).toMatchObject({ status: "draft" });
+      });
+
+      it("a queued job whose runner never started is abandoned after the lease too (else its report would stay blocked)", async () => {
+        const P = await practice("reclaim-queued");
+        const r = await report(P, { notes: true });
+        const old = await seedJob(P, r, { ageSeconds: OLD });
+        expect(await enqueue(P.owner, r)).toMatchObject({ ok: true });
+        expect((await jobRow(old.id)).failureCode).toBe("interrupted");
+      });
+
+      it("a LIVE job (queued or running within the lease) is never reclaimed: 409 and the row is exactly as it was", async () => {
+        const P = await practice("reclaim-live");
+        for (const status of ["queued", "running"] as const) {
+          const r = await report(P, { notes: true });
+          const live = await seedJob(P, r, { status, ageSeconds: FRESH });
+          const before = await jobRow(live.id);
+          expect(await enqueue(P.owner, r)).toEqual({ ok: false, reason: "not_generatable" });
+          expect(await jobRow(live.id)).toEqual(before);
+          expect(await jobsOf(r.reportId)).toHaveLength(1);
+        }
+      });
+
+      it("an abandoned job whose report is still generating within ITS lease: the job is closed, the request is refused (409) until the report's lease ends", async () => {
+        const P = await practice("reclaim-mixed");
+        const r = await report(P, { status: "generating", statusBefore: "draft", ageSeconds: FRESH, notes: true });
+        const old = await seedJob(P, r, { status: "running", ageSeconds: OLD });
+        expect(await enqueue(P.owner, r)).toEqual({ ok: false, reason: "not_generatable" });
+        expect((await jobRow(old.id)).status).toBe("failed");
+        expect((await reportOf(r.reportId)).status).toBe("generating");
+        expect(await jobsOf(r.reportId)).toHaveLength(1);
+      });
+
+      it("a heartbeat keeps a long-running job alive: a stale locked_at with a fresh heartbeat is not abandoned", async () => {
+        const P = await practice("reclaim-heartbeat");
+        const r = await report(P, { notes: true });
+        const job = await seedJob(P, r, { status: "running", ageSeconds: OLD });
+        expect(await enqueue(P.owner, r)).toMatchObject({ ok: true }); // abandoned: closed, replaced
+        const r2 = await report(P, { notes: true });
+        const job2 = await seedJob(P, r2, { status: "running", ageSeconds: OLD });
+        expect(await heartbeatJob(ctxOf(P), job2.id, app)).toBe(true);
+        expect(await enqueue(P.owner, r2)).toEqual({ ok: false, reason: "not_generatable" });
+        expect((await jobRow(job2.id)).status).toBe("running");
+        expect((await jobRow(job.id)).status).toBe("failed");
+      });
+    });
+
+    describe("claim, heartbeat, finish and fail", () => {
+      async function queued(P: Practice, o: Partial<EnqueueInput> = {}) {
+        const r = await report(P, { notes: true });
+        const res = await enqueue(P.owner, r, o);
+        if (!res.ok) throw new Error("setup");
+        return { ...r, jobId: res.jobId };
+      }
+
+      it("claimJob: queued -> running with both clocks set and the attempt counted, and returns the request (ids and flags only)", async () => {
+        const P = await practice("claim");
+        const q = await queued(P, { confirm: true, mode: "real" });
+        const claimed = await claimJob(ctxOf(P), q.jobId, app);
+        expect(claimed).toEqual({
+          ok: true,
+          job: { id: q.jobId, reportId: q.reportId, sectionId: q.sectionId, baseVersion: 0, replaceEdited: false, confirm: true, requestedByUserId: P.owner.userId, mode: "real", configKey: expect.stringMatching(/^[0-9a-f]{64}$/), attempts: 1 },
+        });
+        const row = await jobRow(q.jobId);
+        expect(row.status).toBe("running");
+        expect(row.lockedAt).not.toBeNull();
+        expect(row.heartbeatAt).not.toBeNull();
+        expect(row.attempts).toBe(1);
+        // The report is still not touched by the claim of the JOB (the runner claims the report later, after the filter).
+        expect(await reportOf(q.reportId)).toMatchObject({ status: "draft" });
+      });
+
+      it("only one of two simultaneous claims wins", async () => {
+        const P = await practice("claim-race");
+        const q = await queued(P);
+        const [a, b] = await Promise.all([claimJob(ctxOf(P), q.jobId, app), claimJob(ctxOf(P), q.jobId, app)]);
+        expect([a.ok, b.ok].sort()).toEqual([false, true]);
+        expect([a, b].find((x) => !x.ok)).toEqual({ ok: false, reason: "not_queued" });
+        expect((await jobRow(q.jobId)).attempts).toBe(1);
+      });
+
+      it("claimJob answers not_found for an unknown job, and expired (closing it) for a queued job older than the lease", async () => {
+        const P = await practice("claim-missing");
+        expect(await claimJob(ctxOf(P), crypto.randomUUID(), app)).toEqual({ ok: false, reason: "not_found" });
+        const r = await report(P, { notes: true });
+        const old = await seedJob(P, r, { ageSeconds: OLD });
+        expect(await claimJob(ctxOf(P), old.id, app)).toEqual({ ok: false, reason: "expired" });
+        expect(await jobRow(old.id)).toMatchObject({ status: "failed", resultCode: "failed", failureCode: "interrupted", attempts: 0 });
+        // The report is free again.
+        expect(await enqueue(P.owner, r)).toMatchObject({ ok: true });
+      });
+
+      it("heartbeat moves the clock of a running job only", async () => {
+        const P = await practice("heartbeat");
+        const q = await queued(P);
+        expect(await heartbeatJob(ctxOf(P), q.jobId, app)).toBe(false); // queued: nothing to refresh
+        expect((await claimJob(ctxOf(P), q.jobId, app)).ok).toBe(true);
+        await owner.execute(sql`update jobs set heartbeat_at = now() - interval '100 seconds' where id = ${q.jobId}`);
+        const before = (await jobRow(q.jobId)).heartbeatAt!.getTime();
+        expect(await heartbeatJob(ctxOf(P), q.jobId, app)).toBe(true);
+        expect((await jobRow(q.jobId)).heartbeatAt!.getTime()).toBeGreaterThan(before + 50_000);
+        expect((await finishJob(ctxOf(P), q.jobId, { resultCode: "needs_confirmation_edited" }, app)).ok).toBe(true);
+        expect(await heartbeatJob(ctxOf(P), q.jobId, app)).toBe(false); // finished: the runner should stop
+      });
+
+      it("finishJob: generated stores the version id and flags; thin notes store the closed missing list and sensitive; edited stores the code alone", async () => {
+        const P = await practice("finish");
+        const versionId = crypto.randomUUID();
+        const g = await queued(P);
+        await claimJob(ctxOf(P), g.jobId, app);
+        expect(await finishJob(ctxOf(P), g.jobId, { resultCode: "generated", versionId, flags: ["low_confidence_interpretation"] }, app)).toEqual({ ok: true });
+        expect(await jobRow(g.jobId)).toMatchObject({ status: "succeeded", resultCode: "generated", resultVersionId: versionId, flags: ["low_confidence_interpretation"], failureCode: null, missing: null, lastError: null, payload: {} });
+
+        const thin = await queued(P);
+        await claimJob(ctxOf(P), thin.jobId, app);
+        expect(await finishJob(ctxOf(P), thin.jobId, { resultCode: "needs_confirmation_thin", missing: ["observations", "quotes"], sensitive: true, flags: ["insufficient_input"] }, app)).toEqual({ ok: true });
+        expect(await jobRow(thin.jobId)).toMatchObject({ status: "succeeded", resultCode: "needs_confirmation_thin", missing: ["observations", "quotes"], sensitive: true, flags: ["insufficient_input"], resultVersionId: null });
+
+        const edited = await queued(P);
+        await claimJob(ctxOf(P), edited.jobId, app);
+        expect(await finishJob(ctxOf(P), edited.jobId, { resultCode: "needs_confirmation_edited" }, app)).toEqual({ ok: true });
+        expect(await jobRow(edited.jobId)).toMatchObject({ status: "succeeded", resultCode: "needs_confirmation_edited", resultVersionId: null, missing: null, sensitive: null, flags: null });
+      });
+
+      it("finishJob needs a running job: a queued one (never claimed) is refused and unchanged", async () => {
+        const P = await practice("finish-queued");
+        const q = await queued(P);
+        expect(await finishJob(ctxOf(P), q.jobId, { resultCode: "needs_confirmation_edited" }, app)).toEqual({ ok: false, reason: "not_running" });
+        expect((await jobRow(q.jobId)).status).toBe("queued");
+      });
+
+      it("failJob: running -> failed, and queued -> failed (a runner that never started), with each closed code stored as given", async () => {
+        const P = await practice("fail");
+        for (const code of ["config_changed", "access_ended", "interrupted", "stale"] as const) {
+          const q = await queued(P);
+          if (code !== "interrupted") await claimJob(ctxOf(P), q.jobId, app);
+          expect(await failJob(ctxOf(P), q.jobId, code, app)).toEqual({ ok: true });
+          expect(await jobRow(q.jobId)).toMatchObject({ status: "failed", resultCode: "failed", failureCode: code, resultVersionId: null, missing: null, sensitive: null, flags: null, lastError: null });
+          // The report is free for a new request as soon as its job is failed.
+          expect(await jobsOf(q.reportId)).toHaveLength(1);
+        }
+      });
+
+      it("terminal rows cannot be moved again by any of the functions, and a failed job frees the report", async () => {
+        const P = await practice("terminal");
+        const q = await queued(P);
+        await claimJob(ctxOf(P), q.jobId, app);
+        await finishJob(ctxOf(P), q.jobId, { resultCode: "needs_confirmation_edited" }, app);
+        const done = await jobRow(q.jobId);
+        expect(await finishJob(ctxOf(P), q.jobId, { resultCode: "generated", versionId: crypto.randomUUID() }, app)).toEqual({ ok: false, reason: "not_running" });
+        expect(await failJob(ctxOf(P), q.jobId, "internal", app)).toEqual({ ok: false, reason: "not_active" });
+        expect(await claimJob(ctxOf(P), q.jobId, app)).toEqual({ ok: false, reason: "not_queued" });
+        expect(await heartbeatJob(ctxOf(P), q.jobId, app)).toBe(false);
+        expect(await jobRow(q.jobId)).toEqual(done);
+
+        const f = await queued(P);
+        await failJob(ctxOf(P), f.jobId, "timeout", app);
+        const failed = await jobRow(f.jobId);
+        expect(await failJob(ctxOf(P), f.jobId, "internal", app)).toEqual({ ok: false, reason: "not_active" });
+        expect(await finishJob(ctxOf(P), f.jobId, { resultCode: "needs_confirmation_edited" }, app)).toEqual({ ok: false, reason: "not_running" });
+        expect(await jobRow(f.jobId)).toEqual(failed);
+        // A new request for that report is allowed now that its job is over (and counts as a new start).
+        expect(await enqueue(P.owner, f)).toMatchObject({ ok: true });
+        expect(await jobsOf(f.reportId)).toHaveLength(2);
+      });
+
+      it("another practice cannot claim, heartbeat, finish or fail this practice's job (it does not exist for them)", async () => {
+        const PA = await practice("lifecycle-a");
+        const PB = await practice("lifecycle-b");
+        const q = await queued(PA);
+        expect(await claimJob(ctxOf(PB), q.jobId, app)).toEqual({ ok: false, reason: "not_found" });
+        expect(await failJob(ctxOf(PB), q.jobId, "internal", app)).toEqual({ ok: false, reason: "not_active" });
+        await claimJob(ctxOf(PA), q.jobId, app);
+        expect(await heartbeatJob(ctxOf(PB), q.jobId, app)).toBe(false);
+        expect(await finishJob(ctxOf(PB), q.jobId, { resultCode: "needs_confirmation_edited" }, app)).toEqual({ ok: false, reason: "not_running" });
+        expect(await failJob(ctxOf(PB), q.jobId, "internal", app)).toEqual({ ok: false, reason: "not_active" });
+        expect(await jobRow(q.jobId)).toMatchObject({ status: "running", attempts: 1 });
+      });
+    });
+
+    describe("verifyJobConfig (the runner refuses when the endpoint or model_config changed since enqueue)", () => {
+      it("matches while nothing changed, and returns the address and models from the organization row (never from the job)", async () => {
+        const P = await practice("config", { modelConfig: { worker: "qwen3:8b", filter: "qwen3:1.7b" } });
+        const r = await report(P, { notes: true });
+        const res = await enqueue(P.owner, r);
+        if (!res.ok) throw new Error("setup");
+        const key = (await jobRow(res.jobId)).configKey!;
+        expect(await verifyJobConfig(ctxOf(P), key, app)).toEqual({ ok: true, baseUrl: `${ENDPOINT}/v1`, models: { worker: "qwen3:8b", filter: "qwen3:1.7b" } });
+      });
+
+      it("a changed model_config, a changed endpoint or a cleared endpoint is config_changed, and putting it back matches again", async () => {
+        const P = await practice("config-change", { modelConfig: { worker: "qwen3:8b" } });
+        const r = await report(P, { notes: true });
+        const res = await enqueue(P.owner, r);
+        if (!res.ok) throw new Error("setup");
+        const key = (await jobRow(res.jobId)).configKey!;
+        const org = (model: unknown, endpoint: string | null = ENDPOINT) => owner.update(schema.organizations).set({ modelConfig: model as never, inferenceEndpoint: endpoint }).where(eq(schema.organizations.id, P.orgId));
+
+        await org({ worker: "qwen3:1.7b" });
+        expect(await verifyJobConfig(ctxOf(P), key, app)).toEqual({ ok: false, reason: "config_changed" });
+        await org({ worker: "qwen3:8b" }, "https://other-box.synthtail.ts.net");
+        expect(await verifyJobConfig(ctxOf(P), key, app)).toEqual({ ok: false, reason: "config_changed" });
+        await org({ worker: "qwen3:8b" }, null);
+        expect(await verifyJobConfig(ctxOf(P), key, app)).toEqual({ ok: false, reason: "config_changed" });
+        await org({ worker: "qwen3:8b" });
+        expect((await verifyJobConfig(ctxOf(P), key, app)).ok).toBe(true);
+      });
+
+      it("a malformed key never matches, and another practice's settings are never compared", async () => {
+        const PA = await practice("config-a");
+        const PB = await practice("config-b");
+        const r = await report(PA, { notes: true });
+        const res = await enqueue(PA.owner, r);
+        if (!res.ok) throw new Error("setup");
+        const key = (await jobRow(res.jobId)).configKey!;
+        expect(await verifyJobConfig(ctxOf(PA), "not-a-key", app)).toEqual({ ok: false, reason: "config_changed" });
+        // PB has the same endpoint and an empty config: it is PB's own row that is read, and the key was made from PA's at the same values.
+        expect((await verifyJobConfig(ctxOf(PB), key, app)).ok).toBe(true);
+        await owner.update(schema.organizations).set({ inferenceEndpoint: "https://b-box.synthtail.ts.net" }).where(eq(schema.organizations.id, PB.orgId));
+        expect(await verifyJobConfig(ctxOf(PB), key, app)).toEqual({ ok: false, reason: "config_changed" });
+        expect((await verifyJobConfig(ctxOf(PA), key, app)).ok).toBe(true);
+      });
+    });
+
+    describe("readLatestGenerationJob (a pure read)", () => {
+      it("a report that never had a job reads null; a report that is not visible is the same not_found as one that does not exist", async () => {
+        const P = await practice("read-none");
+        const r = await report(P, { notes: true });
+        expect(await readLatestGenerationJob(P.owner, r.reportId, app)).toEqual({ ok: true, job: null });
+        const hidden = await readLatestGenerationJob(P.assoc2, r.reportId, app);
+        expect(hidden).toEqual({ ok: false, reason: "not_found" });
+        expect(hidden).toEqual(await readLatestGenerationJob(P.assoc2, crypto.randomUUID(), app));
+        expect(await readLatestGenerationJob(P.adminNoGrant, r.reportId, app)).toEqual({ ok: false, reason: "not_found" });
+      });
+
+      it("shows only the closed fields: no ids but the section's, no requester, no config key, no endpoint, no text", async () => {
+        const P = await practice("read-fields");
+        const r = await report(P, { notes: true });
+        const res = await enqueue(P.owner, r);
+        if (!res.ok) throw new Error("setup");
+        const read = await readLatestGenerationJob(P.owner, r.reportId, app);
+        expect(read).toEqual({ ok: true, job: { status: "queued", resultCode: null, failureCode: null, sectionId: r.sectionId, version: null, missing: [], sensitive: null, flags: [], startedAt: expect.any(String) } });
+        const text = JSON.stringify(read);
+        for (const secret of [res.jobId, P.owner.userId, P.orgId, r.reportId, (await jobRow(res.jobId)).configKey!, ENDPOINT, "synthetic session notes"]) expect(text).not.toContain(secret);
+      });
+
+      it("follows the job to its result: generated shows the version number, thin notes show the missing categories, a failure shows its code", async () => {
+        const P = await practice("read-results");
+        const r = await report(P, { notes: true });
+        const a = await enqueue(P.owner, { ...r, sectionId: r.section2Id });
+        if (!a.ok) throw new Error("setup");
+        await claimJob(ctxOf(P), a.jobId, app);
+        expect(await readLatestGenerationJob(P.owner, r.reportId, app)).toMatchObject({ ok: true, job: { status: "running" } });
+        await finishJob(ctxOf(P), a.jobId, { resultCode: "needs_confirmation_thin", missing: ["test_scores"], sensitive: true }, app);
+        expect(await readLatestGenerationJob(P.owner, r.reportId, app)).toMatchObject({ ok: true, job: { status: "succeeded", resultCode: "needs_confirmation_thin", missing: ["test_scores"], sensitive: true, version: null } });
+
+        const b = await enqueue(P.owner, r);
+        if (!b.ok) throw new Error("setup");
+        await owner.execute(sql`update jobs set created_at = now() + interval '1 second' where id = ${b.jobId}`); // the latest by time, whatever the clock resolution
+        await claimJob(ctxOf(P), b.jobId, app);
+        // The run's own write (the version) lands before its job is finished.
+        const [v] = await owner.insert(schema.reportVersions).values({ organizationId: P.orgId, reportId: r.reportId, sectionId: r.sectionId, versionNumber: 1, editType: "ai_generated", content: { text: "synthetic text" } }).returning();
+        await finishJob(ctxOf(P), b.jobId, { resultCode: "generated", versionId: v.id }, app);
+        expect(await readLatestGenerationJob(P.owner, r.reportId, app)).toMatchObject({ ok: true, job: { status: "succeeded", resultCode: "generated", version: 1, sectionId: r.sectionId } });
+      });
+
+      it("shows a failed job with its closed code", async () => {
+        const P = await practice("read-failed");
+        const r = await report(P, { notes: true });
+        const res = await enqueue(P.owner, r);
+        if (!res.ok) throw new Error("setup");
+        await failJob(ctxOf(P), res.jobId, "config_changed", app);
+        expect(await readLatestGenerationJob(P.assoc, r.reportId, app)).toMatchObject({ ok: true, job: { status: "failed", resultCode: "failed", failureCode: "config_changed" } });
+      });
+
+      it("an abandoned job is SHOWN as failed/interrupted but the row is not changed: the read writes nothing", async () => {
+        const P = await practice("read-stale");
+        const r = await report(P, { status: "generating", statusBefore: "draft", ageSeconds: OLD, notes: true });
+        const old = await seedJob(P, r, { status: "running", ageSeconds: OLD });
+        const before = await jobRow(old.id);
+        const reportBefore = await reportOf(r.reportId);
+        const auditBefore = (await owner.select().from(schema.auditLog).where(eq(schema.auditLog.organizationId, P.orgId))).length;
+        const counters = async () => Number((await owner.execute(sql`select count(*)::int as n from read_limit_counters where organization_id = ${P.orgId}`)).rows[0].n);
+        const countersBefore = await counters();
+
+        const sent: string[] = [];
+        const original = Client.prototype.query;
+        const spy = vi.spyOn(Client.prototype, "query").mockImplementation(function (this: unknown, ...args: unknown[]) {
+          const first = args[0] as string | { text?: string };
+          sent.push(typeof first === "string" ? first : (first.text ?? ""));
+          return (original as (...a: unknown[]) => unknown).apply(this, args);
+        } as never);
+        let read;
+        try {
+          read = await readLatestGenerationJob(P.owner, r.reportId, app);
+        } finally {
+          spy.mockRestore();
+        }
+
+        expect(read).toMatchObject({ ok: true, job: { status: "failed", resultCode: "failed", failureCode: "interrupted" } });
+        expect(sent.length).toBeGreaterThan(0);
+        expect(sent.filter((q) => /^\s*(insert|update|delete|truncate|alter|create|drop)\b/i.test(q))).toEqual([]);
+        expect(await jobRow(old.id)).toEqual(before); // still running in the database
+        expect(await reportOf(r.reportId)).toEqual(reportBefore);
+        expect((await owner.select().from(schema.auditLog).where(eq(schema.auditLog.organizationId, P.orgId))).length).toBe(auditBefore);
+        expect(await counters()).toBe(countersBefore);
+      });
+
+      it("visibility follows the report: an associate sees the job of a client assigned to them, an admin only with a grant", async () => {
+        const P = await practice("read-visibility");
+        const r = await report(P, { notes: true });
+        await enqueue(P.owner, r);
+        for (const who of [P.owner, P.assoc, P.admin]) expect(await readLatestGenerationJob(who, r.reportId, app)).toMatchObject({ ok: true, job: { status: "queued" } });
+        for (const who of [P.assoc2, P.adminNoGrant]) expect(await readLatestGenerationJob(who, r.reportId, app)).toEqual({ ok: false, reason: "not_found" });
+      });
+
+      it("cross-tenant: practice B reads nothing of practice A's jobs, and its own tenant filter finds none", async () => {
+        const PA = await practice("read-xa");
+        const PB = await practice("read-xb");
+        const r = await report(PA, { notes: true });
+        const res = await enqueue(PA.owner, r);
+        if (!res.ok) throw new Error("setup");
+        const foreign = await readLatestGenerationJob(PB.owner, r.reportId, app);
+        expect(foreign).toEqual({ ok: false, reason: "not_found" });
+        expect(foreign).toEqual(await readLatestGenerationJob(PB.owner, crypto.randomUUID(), app));
+        const tb = tenantDb({ organizationId: PB.orgId }, app);
+        expect(await tb.get(schema.jobs, res.jobId)).toBeUndefined();
+        expect(await tb.find(schema.jobs, { where: eq(schema.jobs.resourceId, r.reportId), limit: 10 })).toHaveLength(0);
+        expect(await readLatestGenerationJob(PA.owner, r.reportId, app)).toMatchObject({ ok: true, job: { status: "queued" } });
       });
     });
   });

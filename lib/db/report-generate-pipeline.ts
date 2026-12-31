@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, type SQL } from "drizzle-orm";
 import type { SessionContext } from "@/lib/auth/session";
 import { REPORT_WRITE_ROLES } from "@/lib/auth/permissions";
 import { buildAuditRow } from "@/lib/audit";
@@ -6,7 +6,7 @@ import { inferenceBaseUrl } from "@/lib/inference-endpoint";
 import { BUSY_RETRY_SECONDS } from "@/lib/reports/generation-limits";
 import { parseModelConfig, type GenerationFailure, type ParsedModels } from "@/lib/reports/generation";
 import { reportVisibilityFilter } from "./report-access";
-import { atConcurrencyCap, fromStatusMeta, planSection, reclaimIfStale, startRateLimit, type FromStatus, type GenerateTarget } from "./report-generate";
+import { atConcurrencyCap, fromStatusMeta, planSection, reclaimIfStale, startRateLimit, type FromStatus, type GenerateTarget, type Tx } from "./report-generate";
 import { pgCode, RESTRICT_VIOLATION } from "./pg-error";
 import { auditLog, reports, reportSections, reportTemplates } from "./schema";
 import { tenantDb } from "./tenant";
@@ -59,6 +59,90 @@ export type PrecheckResult =
   | { ok: false; reason: "notes_missing" }
   | { ok: false; reason: "rate_limited" | "busy"; retryAfterSeconds: number };
 
+type ReportRow = typeof reports.$inferSelect;
+type SectionRow = typeof reportSections.$inferSelect;
+
+/** What `checkGenerationRequest` is asked. `notesAvailable` may be answered by the database inside the same transaction (the async enqueue reads stored notes). */
+export type RequestInput = GenerateTarget & {
+  /** `real` also needs the report's template and its notes; `stub` sends no client data, so it needs neither. The sync precheck is always `real`. */
+  mode: "stub" | "real";
+  notesAvailable: boolean | ((t: Tx, reportId: string) => Promise<boolean>);
+};
+
+/** The refusals that come before any quota is looked at. Everything here is decided without writing a row (apart from reclaiming an abandoned run). */
+export type RequestRefusal =
+  | { ok: false; reason: "not_found" | "not_configured" | "not_generatable" }
+  | { ok: false; reason: "edited_text" }
+  | { ok: false; reason: "notes_missing" };
+
+export type CheckedRequest = {
+  ok: true;
+  report: ReportRow;
+  section: SectionRow;
+  /** The stored endpoint and model_config as they are now (the async enqueue hashes them into `config_key`). Never returned to a browser. */
+  organization: { inferenceEndpoint: string | null; modelConfig: unknown };
+  baseUrl: string;
+  models: ParsedModels;
+  template: { id: string; slug: string } | null;
+  /** The report's status now, after an abandoned run was reclaimed. */
+  status: FromStatus;
+};
+
+/**
+ * The checks every generation request passes before quota: visibility, section, configuration, the
+ * abandoned-run reclaim, the section rule, the notes, and the edit confirmation, in that order. Shared by the
+ * sync precheck (below) and the async enqueue (lib/db/generation-jobs.ts) so the two cannot drift apart.
+ * The caller holds the practice lock and passes the visibility filter it already built (never null here).
+ * `beforeStateChecks` runs after the configuration check and before the reclaim: the enqueue closes an
+ * abandoned job there and refuses while another is running.
+ */
+export async function checkGenerationRequest(
+  t: Tx,
+  session: SessionContext,
+  visible: SQL | undefined,
+  input: RequestInput,
+  hooks: { beforeStateChecks?: (t: Tx, report: ReportRow) => Promise<{ ok: false; reason: "not_generatable" } | undefined> } = {},
+): Promise<CheckedRequest | RequestRefusal> {
+  // Visibility first: what the caller may not see is the same 404 as what does not exist, and costs no quota.
+  const [report] = await t.find(reports, { where: and(eq(reports.id, input.reportId), visible), limit: 1 });
+  if (!report) return { ok: false, reason: "not_found" };
+  const [section] = await t.find(reportSections, { where: and(eq(reportSections.id, input.sectionId), eq(reportSections.reportId, report.id)), limit: 1 });
+  if (!section) return { ok: false, reason: "not_found" };
+
+  // Configuration, before anything is written: no endpoint (or one that fails the allow-list, or an
+  // unusable model_config, or no template) is a refusal, never a default.
+  const org = await t.organization();
+  const base = inferenceBaseUrl(org?.inferenceEndpoint);
+  const models = parseModelConfig(org?.modelConfig);
+  const [template] = input.mode === "real" ? await t.find(reportTemplates, { where: eq(reportTemplates.id, report.templateId), limit: 1 }) : [undefined];
+  if (!base.ok || !models.ok || (input.mode === "real" && !template)) return { ok: false, reason: "not_configured" };
+
+  const hooked = await hooks.beforeStateChecks?.(t, report);
+  if (hooked) return hooked;
+
+  const status = await reclaimIfStale(t, report, session);
+  if (status !== "draft" && status !== "error" && status !== "generated") return { ok: false, reason: "not_generatable" };
+  const plan = await planSection(t, section, status, input.baseVersion);
+  if (!plan) return { ok: false, reason: "not_generatable" };
+  // After the state checks (a finalized report is a conflict, not "missing notes"), before the edit question, the limits and any row.
+  if (input.mode === "real") {
+    const notesAvailable = typeof input.notesAvailable === "function" ? await input.notesAvailable(t, report.id) : input.notesAvailable;
+    if (!notesAvailable) return { ok: false, reason: "notes_missing" };
+  }
+  // A person's own text is replaced only on request. Asked before any model call or quota.
+  if (plan.kind === "regenerate" && plan.editedByPerson && !input.replaceEdited) return { ok: false, reason: "edited_text" };
+  return {
+    ok: true,
+    report,
+    section,
+    organization: { inferenceEndpoint: org?.inferenceEndpoint ?? null, modelConfig: org?.modelConfig ?? null },
+    baseUrl: base.baseUrl,
+    models: models.models,
+    template: template ? { id: template.id, slug: template.slug } : null,
+    status,
+  };
+}
+
 export async function precheckGeneration(session: SessionContext, input: GenerateTarget & { notesAvailable: boolean }, db?: Db): Promise<PrecheckResult> {
   assertWriter(session);
   const visible = reportVisibilityFilter(session);
@@ -66,28 +150,10 @@ export async function precheckGeneration(session: SessionContext, input: Generat
   return tenantDb({ organizationId: session.organizationId }, db).transaction(async (t): Promise<PrecheckResult> => {
     await t.lock("generation");
 
-    // Visibility first: what the caller may not see is the same 404 as what does not exist, and costs no quota.
-    const [report] = await t.find(reports, { where: and(eq(reports.id, input.reportId), visible), limit: 1 });
-    if (!report) return { ok: false, reason: "not_found" };
-    const [section] = await t.find(reportSections, { where: and(eq(reportSections.id, input.sectionId), eq(reportSections.reportId, report.id)), limit: 1 });
-    if (!section) return { ok: false, reason: "not_found" };
-
-    // Configuration, before anything is written: no endpoint (or one that fails the allow-list, or an
-    // unusable model_config, or no template) is a refusal, never a default.
-    const org = await t.organization();
-    const base = inferenceBaseUrl(org?.inferenceEndpoint);
-    const models = parseModelConfig(org?.modelConfig);
-    const [template] = await t.find(reportTemplates, { where: eq(reportTemplates.id, report.templateId), limit: 1 });
-    if (!base.ok || !models.ok || !template) return { ok: false, reason: "not_configured" };
-
-    const status = await reclaimIfStale(t, report, session);
-    if (status !== "draft" && status !== "error" && status !== "generated") return { ok: false, reason: "not_generatable" };
-    const plan = await planSection(t, section, status, input.baseVersion);
-    if (!plan) return { ok: false, reason: "not_generatable" };
-    // After the state checks (a finalized report is a conflict, not "missing notes"), before the edit question, the limits and any row.
-    if (!input.notesAvailable) return { ok: false, reason: "notes_missing" };
-    // A person's own text is replaced only on request. Asked before any model call or quota.
-    if (plan.kind === "regenerate" && plan.editedByPerson && !input.replaceEdited) return { ok: false, reason: "edited_text" };
+    const checked = await checkGenerationRequest(t, session, visible, { ...input, mode: "real" });
+    if (!checked.ok) return checked;
+    const { report, section, template, status } = checked;
+    if (!template) return { ok: false, reason: "not_configured" }; // unreachable in real mode; narrows the type
 
     const limited = await startRateLimit(t, session);
     if (limited) return { ok: false, reason: "rate_limited", retryAfterSeconds: limited.retryAfterSeconds };
@@ -99,7 +165,7 @@ export async function precheckGeneration(session: SessionContext, input: Generat
       actorUserId: session.userId,
       requestId: null,
     });
-    return { ok: true, baseUrl: base.baseUrl, models: models.models, template: { id: template.id, slug: template.slug }, methodologyPromptId: report.methodologyPromptId, sectionKey: section.sectionKey, status };
+    return { ok: true, baseUrl: checked.baseUrl, models: checked.models, template, methodologyPromptId: report.methodologyPromptId, sectionKey: section.sectionKey, status };
   });
 }
 
