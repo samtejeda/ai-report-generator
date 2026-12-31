@@ -5,6 +5,7 @@ import { Suspense } from "react";
 import { DownloadButton } from "@/components/reports/download-button";
 import { GenerateNotesBox } from "@/components/reports/generate-notes-box";
 import { GenerationProvider } from "@/components/reports/generation-context";
+import { GenerationJobStatus } from "@/components/reports/generation-job-status";
 import { FinalizeButton } from "@/components/reports/finalize-button";
 import { LocalTime } from "@/components/reports/local-time";
 import { UnsavedSummary } from "@/components/unsaved/unsaved-summary";
@@ -103,6 +104,8 @@ async function ReportDetail({ params }: { params: Promise<{ id: string }> }) {
       {/* The notes and the "a run is in flight" state exist only for a person who can write: an admin's page has no provider and no controls. */}
       {canWrite ? (
         <GenerationProvider key={report.id} reportId={report.id} realMode={realMode} finalized={report.status === "finalized"}>
+          {/* Async generation (only when the server runs with GENERATION_ASYNC=on): "Generating…" and how a run ended. Empty otherwise. */}
+          <GenerationJobStatus />
           {body}
         </GenerationProvider>
       ) : (

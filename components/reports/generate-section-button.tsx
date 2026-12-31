@@ -77,6 +77,22 @@ export function GenerateSectionButton({
     if (result) resultRef.current?.focus();
   }, [result]);
 
+  // A queued run that ended with a question (thin notes, or the text became a person's own edit): this
+  // section asks it, in the same dialog as for a synchronous run, once per ended job. The run carries the
+  // confirmations already given; a page reopened mid-run starts clean. Every other ending is shown by the
+  // page's status line (generation-job-status.tsx).
+  const [askedFor, setAskedFor] = useState<number | null>(null);
+  const outcome = gen.job.outcome;
+  if (outcome && outcome.sectionId === sectionId && outcome.id !== askedFor) {
+    const asked = nextStep(outcome.answer, realMode);
+    if (asked.step === "ask_thin" || asked.step === "ask_replace") {
+      setAskedFor(outcome.id);
+      setDialog(asked.step === "ask_thin" ? { kind: "thin", run: outcome.run ?? newRun(), missing: asked.missing, sensitive: asked.sensitive } : { kind: "replace", run: outcome.run ?? newRun() });
+    }
+  }
+  // This section's run is the one going on (queued or running).
+  const jobHere = gen.job.active !== null && gen.job.active.sectionId === sectionId;
+
   async function execute(run: Run) {
     if (!gen.startRun()) return;
     setDialog(null);
@@ -94,9 +110,15 @@ export function GenerateSectionButton({
     }
     const body = buildGenerateBody({ realMode, baseVersion: version, run });
     const answer = await callGenerateSection(reportId, sectionId, body, realMode);
+    const step = nextStep(answer, realMode);
+    // 202 (GENERATION_ASYNC=on): the run is only queued. The page's job watcher takes over and keeps
+    // the page "running" without a gap; a 200 or a failure ends this press's run as it always did.
+    if (step.step === "poll") {
+      setWorking(false);
+      return gen.beginJob(sectionId, run, step.pollAfterSeconds);
+    }
     gen.endRun();
     setWorking(false);
-    const step = nextStep(answer, realMode);
     switch (step.step) {
       case "done":
         setResult(generatedResult(realMode, step.version));
@@ -148,7 +170,7 @@ export function GenerateSectionButton({
     <div className="flex flex-col gap-3">
       <div>
         <Button type="button" onClick={onClick} disabled={busy || needsEmptyBox || !notesOk} aria-busy={busy} aria-describedby={noteId}>
-          {working ? (realMode ? GENERATE_WORKING_LABEL : GENERATE_RUNNING_LABEL) : generateButtonLabel(offer, realMode)}
+          {jobHere ? GENERATE_WORKING_LABEL : working ? (realMode ? GENERATE_WORKING_LABEL : GENERATE_RUNNING_LABEL) : generateButtonLabel(offer, realMode)}
         </Button>
       </div>
       <p id={noteId} className="text-sm text-muted-foreground">

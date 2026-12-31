@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EXTRACT_FIELDS, SECTION_FLAGS } from "@/lib/ai/pipeline/schemas";
-import { BROWSER_WAIT_MS, callGenerateSection, MISSING_CATEGORIES, parseGenerateAnswer, parseRetryAfter, REAL_BROWSER_WAIT_MS, REVIEW_FLAGS } from "./generate-call";
+import { BROWSER_WAIT_MS, callGenerateSection, MISSING_CATEGORIES, parseGenerateAnswer, parseQueuedAnswer, parseRetryAfter, REAL_BROWSER_WAIT_MS, REVIEW_FLAGS } from "./generate-call";
 import { GENERATION_ROUTE_MAX_SECONDS, GENERATION_STUB_ROUTE_SECONDS } from "./generation-limits";
 
 const REPORT = "11111111-1111-4111-8111-111111111111";
@@ -96,6 +96,31 @@ describe("callGenerateSection", () => {
       expect(await pending).toEqual(failed(0, "timeout"));
       vi.useRealTimers();
     }
+  });
+
+  it("202 (GENERATION_ASYNC=on) is 'queued' with the seconds to wait; the 200 shapes above are untouched", async () => {
+    fetchMock.mockResolvedValue(json({ data: { status: "queued", pollAfterSeconds: 2 } }, { status: 202 }));
+    expect(await callGenerateSection(REPORT, SECTION, { baseVersion: 0 }, true)).toEqual({ kind: "queued", pollAfterSeconds: 2 });
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe(`/api/reports/${REPORT}/sections/${SECTION}/generate`);
+    // The body is only ever the version fields and the confirmations, never notes (the async route refuses them).
+    expect(JSON.parse(init.body)).toEqual({ baseVersion: 0 });
+  });
+
+  it("a 202 body that is not the queued shape is unreadable, and the seconds are kept within sane bounds", async () => {
+    fetchMock.mockResolvedValue(json({ data: { status: "running" } }, { status: 202 }));
+    expect(await callGenerateSection(REPORT, SECTION, { baseVersion: 0 })).toEqual(failed(0, "unreadable"));
+    fetchMock.mockResolvedValue(new Response("nope", { status: 202 }));
+    expect(await callGenerateSection(REPORT, SECTION, { baseVersion: 0 })).toEqual(failed(0, "unreadable"));
+    expect(parseQueuedAnswer({ data: { status: "queued", pollAfterSeconds: 0 } })).toEqual({ kind: "queued", pollAfterSeconds: 2 });
+    expect(parseQueuedAnswer({ data: { status: "queued", pollAfterSeconds: 9999 } })).toEqual({ kind: "queued", pollAfterSeconds: 2 });
+    expect(parseQueuedAnswer({ data: { status: "queued" } })).toEqual({ kind: "queued", pollAfterSeconds: 2 });
+    expect(parseQueuedAnswer({ data: { status: "queued", pollAfterSeconds: 5, jobId: "LEAK" } })).toEqual({ kind: "queued", pollAfterSeconds: 5 });
+  });
+
+  it("a 200 is read as before even when it arrives with the async flag on (the edited-text question is a 200)", async () => {
+    fetchMock.mockResolvedValue(json({ data: { outcome: "needs_confirmation", reason: "edited_text", reportStatus: "generated" } }));
+    expect(await callGenerateSection(REPORT, SECTION, { baseVersion: 1 })).toEqual({ kind: "edited_text" });
   });
 
   it("an id that is not shaped like an id sends nothing", async () => {

@@ -25,6 +25,9 @@ function render(v: NotesView, extra: Partial<Generation> = {}, props: { finalize
     running: false,
     startRun: () => true,
     endRun: () => {},
+    job: { active: null, outcome: null },
+    beginJob: () => {},
+    clearOutcome: () => {},
     ...extra,
   };
   return renderToStaticMarkup(
