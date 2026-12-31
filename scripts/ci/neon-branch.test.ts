@@ -594,7 +594,7 @@ describe("the workflow wiring (static checks of ci.yml)", () => {
     const afterInstall = tests.slice(tests.indexOf("- name: Install"));
     expect(afterInstall.slice(0, afterInstall.indexOf("\n      #"))).not.toContain("NEON");
     const testSteps = tests.slice(tests.indexOf("Integration tests (database layer)"), tests.indexOf("Delete this run's database branch"));
-    expect(testSteps.length).toBeGreaterThan(1000); // the thirteen suite steps
+    expect(testSteps.length).toBeGreaterThan(1000); // the fifteen suite steps
     expect(testSteps).not.toContain("NEON");
   });
   it("the integration database is deleted in a step that runs always(), and the group is per ref with cancel-in-progress", () => {
